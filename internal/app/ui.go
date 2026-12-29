@@ -766,9 +766,9 @@ func (a *App) historyDetail(rec ledger.Record) {
 			a.kv("内容摘要", rec.SHA256)
 		}
 		if rec.Size > 0 {
-			a.kv("文件大小", fmt.Sprintf("%d 字节", rec.Size))
+			a.kv("文件大小", formatSize(rec.Size))
 		}
-		a.kv("时间", rec.Time.Local().Format(time.RFC3339))
+		a.kv("时间", formatRecordTime(rec.Time))
 		if rec.Attempts > 0 {
 			a.kv("尝试次数", fmt.Sprintf("%d", rec.Attempts))
 		}
@@ -789,6 +789,42 @@ func (a *App) historyDetail(rec ledger.Record) {
 			})
 		})
 	})
+}
+
+func formatSize(n int64) string {
+	if n < 0 {
+		n = 0
+	}
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	units := []string{"B", "KB", "MB", "GB", "TB"}
+	value := float64(n)
+	unit := 0
+	for value >= 1024 && unit < len(units)-1 {
+		value /= 1024
+		unit++
+	}
+	var text string
+	switch {
+	case value >= 100:
+		text = fmt.Sprintf("%.0f", value)
+	case value >= 10:
+		text = fmt.Sprintf("%.1f", value)
+	default:
+		text = fmt.Sprintf("%.2f", value)
+	}
+	if strings.Contains(text, ".") {
+		text = strings.TrimRight(strings.TrimRight(text, "0"), ".")
+	}
+	return text + " " + units[unit]
+}
+
+func formatRecordTime(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.Local().Format("2006-01-02 15:04:05")
 }
 
 func (a *App) kv(k, v string) {

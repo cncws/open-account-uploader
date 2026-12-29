@@ -31,7 +31,7 @@ const (
 	updateRepo  = "cncws/open-account-uploader"
 	ruleNewID   = "__new__"
 	appName     = "开户文件上传助手"
-	appVersion  = "0.2.1"
+	appVersion  = "0.2.2"
 	windowTitle = appName
 )
 

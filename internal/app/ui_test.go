@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -273,7 +274,7 @@ func TestUIAccountAndUpdateSettingsPersist(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !hasText(tt, "版本 0.2.1") || !hasText(tt, "镜像源") {
+	if !hasText(tt, "版本 0.2.2") || !hasText(tt, "镜像源") {
 		t.Fatalf("about page: %v", tt.Texts())
 	}
 	a.updateSource.Set(config.UpdateSourceGitHub)
@@ -296,6 +297,7 @@ func TestUIHistoryPagePermanent(t *testing.T) {
 		if _, err := a.ledger.Record(ledger.Record{
 			RuleName: "收件箱", SourcePath: "C:\\收件箱\\开户证明" + string(rune('A'+i)) + ".pdf",
 			Workspace: "丙项目/材料收件箱", TargetPath: "开户证明-abc.pdf",
+			Size:  4934816,
 			State: st, Error: map[ledger.State]string{ledger.FailedAuth: "未授权"}[st],
 		}); err != nil {
 			t.Fatal(err)
@@ -328,8 +330,34 @@ func TestUIHistoryPagePermanent(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !hasText(tt, "记录详情") || !hasText(tt, "关闭") {
-		t.Fatal("detail not opened")
+	if !hasText(tt, "记录详情") || !hasText(tt, "关闭") || !hasText(tt, "4.71 MB") || hasText(tt, "字节") {
+		t.Fatalf("detail formatting: %v", tt.Texts())
+	}
+}
+
+func TestFormatSizeAndRecordTime(t *testing.T) {
+	cases := map[int64]string{
+		0:           "0 B",
+		512:         "512 B",
+		1024:        "1 KB",
+		1536:        "1.5 KB",
+		12345:       "12.1 KB",
+		4934816:     "4.71 MB",
+		104857600:   "100 MB",
+		5 << 30:     "5 GB",
+		3 * 1 << 40: "3 TB",
+	}
+	for in, want := range cases {
+		if got := formatSize(in); got != want {
+			t.Fatalf("formatSize(%d) = %q, want %q", in, got, want)
+		}
+	}
+	if got := formatRecordTime(time.Time{}); got != "-" {
+		t.Fatalf("zero time = %q", got)
+	}
+	stamp := time.Date(2026, 12, 29, 8, 23, 57, 0, time.UTC)
+	if got, want := formatRecordTime(stamp), stamp.Local().Format("2006-01-02 15:04:05"); got != want {
+		t.Fatalf("time = %q, want %q", got, want)
 	}
 }
 
