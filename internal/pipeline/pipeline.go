@@ -103,6 +103,9 @@ func (e *Engine) Process(ctx context.Context, c watch.Candidate) (ledger.Record,
 		return ledger.Record{}, errors.New("规则不存在或已停用")
 	}
 	rule := cfg.Rules[idx]
+	if strings.TrimSpace(rule.Workspace) == "" {
+		return ledger.Record{}, errors.New("规则未选择目标项目")
+	}
 	staged, err := validate.Stage(c.SourcePath, e.stagingDir)
 	if err != nil {
 		return ledger.Record{}, err
@@ -115,7 +118,7 @@ func (e *Engine) Process(ctx context.Context, c watch.Candidate) (ledger.Record,
 		SourcePath: c.SourcePath,
 		Size:       staged.Size,
 		SHA256:     staged.SHA256,
-		Workspace:  rule.TargetDir,
+		Workspace:  rule.Workspace,
 		State:      ledger.Staged,
 		StagedPath: staged.Path,
 	}

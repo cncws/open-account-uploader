@@ -24,7 +24,7 @@ func TestLoadDefaultAndSaveRoundTrip(t *testing.T) {
 		IncludeExt:   []string{".PDF", "zip", "pdf"},
 		Keywords:     Keywords{Mode: "ALL", Terms: []string{"开户", " ", "合同", "开户"}},
 		ExcludeGlobs: []string{"*.tmp"},
-		TargetDir:    `材料收件箱\子目录\`,
+		Workspace:    `丙项目\子目录\`,
 	}}
 	if err := Save(path, cfg); err != nil {
 		t.Fatal(err)
@@ -40,8 +40,8 @@ func TestLoadDefaultAndSaveRoundTrip(t *testing.T) {
 	if strings.Join(r.IncludeExt, ",") != "pdf,zip" {
 		t.Fatalf("exts = %v", r.IncludeExt)
 	}
-	if r.TargetDir != "材料收件箱/子目录" {
-		t.Fatalf("target dir = %q", r.TargetDir)
+	if r.Workspace != "丙项目/子目录" {
+		t.Fatalf("workspace = %q", r.Workspace)
 	}
 	raw, _ := os.ReadFile(path)
 	if !strings.HasSuffix(string(raw), "\n") || !strings.Contains(string(raw), "  \"") {
@@ -51,21 +51,34 @@ func TestLoadDefaultAndSaveRoundTrip(t *testing.T) {
 
 func TestValidateRejectsBadRules(t *testing.T) {
 	cfg := Default()
-	cfg.Rules = []Rule{{ID: "a", Enabled: true, WatchDir: `D:\a`, TargetDir: "a/../b", Keywords: Keywords{Mode: "any"}}}
+	cfg.Rules = []Rule{{ID: "a", Enabled: true, WatchDir: `D:\a`, Workspace: "a/../b", Keywords: Keywords{Mode: "any"}}}
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "..") {
 		t.Fatalf("err = %v", err)
 	}
-	cfg.Rules[0].TargetDir = "a\\b"
+	cfg.Rules[0].Workspace = "a\\b"
 	if err := cfg.Validate(); err == nil {
-		t.Fatal("backslash target dir accepted")
+		t.Fatal("backslash workspace accepted")
 	}
-	cfg.Rules[0].TargetDir = ""
+	cfg.Rules[0].Workspace = ""
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("empty target dir rejected: %v", err)
+		t.Fatalf("empty workspace rejected for legacy config: %v", err)
 	}
-	cfg.Rules[0].TargetDir = "a//b"
+	cfg.Rules[0].Workspace = "a//b"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("empty segment accepted")
+	}
+	cfg = Default()
+	cfg.DongdongUserID = "12345"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("bad dongdong id accepted")
+	}
+	cfg.DongdongUserID = "012345a"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("non-digit dongdong id accepted")
+	}
+	cfg.DongdongUserID = "012345"
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid dongdong id rejected: %v", err)
 	}
 	cfg = Default()
 	cfg.UpdateSource = "other"
@@ -108,7 +121,7 @@ func TestTargetNameContentAddressed(t *testing.T) {
 	}
 }
 
-func TestLegacyRuleMigratesToTargetDir(t *testing.T) {
+func TestLegacyRuleMigratesToWorkspace(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
 	legacy := `{"version":1,"base_url":"http://example.test","rules":[{"id":"r1","enabled":true,"watch_dir":"/tmp/in","include_ext":["pdf"],"keywords":{"mode":"any","terms":[]},"workspace":"丙项目","target_prefix":"材料收件箱/"}],"notify":{"success":"summary","failure":true},"start_at_login":false,"update_source":"mirror"}`
@@ -119,7 +132,20 @@ func TestLegacyRuleMigratesToTargetDir(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Rules) != 1 || cfg.Rules[0].TargetDir != "丙项目/材料收件箱" {
+	if len(cfg.Rules) != 1 || cfg.Rules[0].Workspace != "丙项目" {
 		t.Fatalf("migrated rule = %+v", cfg.Rules)
+	}
+
+	legacyDir := `{"version":1,"base_url":"http://example.test","rules":[{"id":"r2","enabled":true,"watch_dir":"/tmp/in","include_ext":["pdf"],"keywords":{"mode":"any","terms":[]},"target_dir":"1844/test"}],"notify":{"success":"summary","failure":true},"start_at_login":false,"update_source":"mirror"}`
+	path2 := filepath.Join(dir, "config2.json")
+	if err := os.WriteFile(path2, []byte(legacyDir), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg2, err := Load(path2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg2.Rules) != 1 || cfg2.Rules[0].Workspace != "1844/test" {
+		t.Fatalf("migrated target_dir rule = %+v", cfg2.Rules)
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	"github.com/cncws/open-account-uploader/internal/config"
 	"github.com/cncws/open-account-uploader/internal/ledger"
+	"github.com/cncws/open-account-uploader/internal/task"
 )
 
 func (a *App) initSignals() {
@@ -24,7 +25,20 @@ func (a *App) initSignals() {
 	a.editExt = ui.NewSignal("xlsx,xls,docx,doc,pdf")
 	a.editKeywords = ui.NewSignal("")
 	a.editMode = ui.NewSignal("any")
-	a.editTargetDir = ui.NewSignal("")
+	a.editWorkspace = ui.NewSignal("")
+	a.dongdongUserID = ui.NewSignal("")
+	a.accountNotice = ui.NewSignal("")
+	a.projects = ui.NewSignalFunc([]task.Project(nil), func(x, y []task.Project) bool { return false })
+	a.projectPaths = ui.NewMemoFunc(func() []string {
+		projects := a.projects.Get()
+		out := make([]string, 0, len(projects))
+		for _, p := range projects {
+			if p.Path != "" {
+				out = append(out, p.Path)
+			}
+		}
+		return out
+	}, func(x, y []string) bool { return false })
 	a.showDelete = ui.NewSignal(false)
 	a.rev = ui.NewSignal(0)
 	a.status = ui.NewSignal("正在监听")
@@ -77,9 +91,12 @@ func (a *App) syncConfigSignals() {
 	a.startAtLogin.Set(cfg.StartAtLogin)
 	a.notifySuccess.Set(cfg.Notify.Success)
 	a.notifyFailure.Set(cfg.Notify.Failure)
+	a.dongdongUserID.Set(cfg.DongdongUserID)
 	a.updateSource.Set(cfg.UpdateSource)
 	if len(cfg.Rules) == 0 {
-		a.selected.Set("")
+		if a.selected.Peek() != ruleNewID {
+			a.selected.Set("")
+		}
 	} else if idx := cfg.FindRule(a.selected.Peek()); idx < 0 && a.selected.Peek() != ruleNewID {
 		a.selected.Set(cfg.Rules[0].ID)
 		a.fillEditor(cfg.Rules[0])
@@ -113,7 +130,7 @@ func (a *App) fillEditor(r config.Rule) {
 		mode = "any"
 	}
 	a.editMode.Set(mode)
-	a.editTargetDir.Set(r.TargetDir)
+	a.editWorkspace.Set(r.Workspace)
 }
 
 func (a *App) selectRule(r config.Rule) {
@@ -128,7 +145,7 @@ func (a *App) newRuleDraft() {
 	a.editExt.Set("xlsx,xls,docx,doc,pdf")
 	a.editKeywords.Set("")
 	a.editMode.Set("any")
-	a.editTargetDir.Set("")
+	a.editWorkspace.Set("")
 	a.showDelete.Set(false)
 }
 
@@ -255,7 +272,11 @@ func (a *App) ruleRow(r config.Rule) {
 			ui.Switch(on, "").OnChange(func() { a.setRuleEnabled(r.ID, on.Get()) })
 		})
 		ui.Text(r.WatchDir).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-		ui.Text(r.TargetDir).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		project := r.Workspace
+		if project == "" {
+			project = "未选择目标项目"
+		}
+		ui.Text(project).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 	})
 }
 
@@ -295,8 +316,16 @@ func (a *App) ruleEditor() {
 					return "包含任一关键字"
 				}).Style(s.Width(220))
 			})
-			a.field("目标目录（留空为个人目录）", func() {
-				ui.TextInput(a.editTargetDir).Placeholder("例如 1844/test；留空直接上传到个人目录").Style(s.Width(s.Fill))
+			a.field("目标项目（已登记项目）", func() {
+				ui.Row().Style(s.Gap(8), s.Width(s.Fill), s.Align(s.Center)).Children(func() {
+					ui.Show(func() bool { return len(a.projectPaths.Get()) > 0 }, func() {
+						ui.Select(a.editWorkspace, a.projectPaths).Style(s.Grow(1))
+					})
+					ui.Show(func() bool { return len(a.projectPaths.Get()) == 0 }, func() {
+						ui.Text("尚未读取到已登记项目，请点击刷新项目").Style(s.Grow(1), s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+					})
+					button("刷新项目").OnClick(func() { go a.fetchProjects() })
+				})
 			})
 			ui.Column().Style(s.Padding(10), s.Radius(8), s.Background(s.Palette.Background), s.Gap(4), s.Width(s.Fill)).Children(func() {
 				ui.Text("目标路径预览").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
@@ -337,12 +366,11 @@ func (a *App) field(label string, input func()) {
 }
 
 func (a *App) targetPreview() string {
-	dir := strings.Trim(strings.TrimSpace(a.editTargetDir.Get()), "/")
-	name := "文件名-内容摘要" + firstExt(a.editExt.Get())
-	if dir == "" {
-		return name
+	project := strings.TrimSpace(a.editWorkspace.Get())
+	if project == "" {
+		project = "（目标项目）"
 	}
-	return dir + "/" + name
+	return project + "/文件名-内容摘要" + firstExt(a.editExt.Get())
 }
 
 func firstExt(raw string) string {
@@ -411,7 +439,7 @@ func (a *App) saveRule() {
 		WatchDir:   strings.TrimSpace(a.editDir.Get()),
 		IncludeExt: splitList(a.editExt.Get()),
 		Keywords:   config.Keywords{Mode: a.editMode.Get(), Terms: splitList(a.editKeywords.Get())},
-		TargetDir:  strings.TrimSpace(a.editTargetDir.Get()),
+		Workspace:  strings.TrimSpace(a.editWorkspace.Get()),
 	}
 	if r.ID == ruleNewID || r.ID == "" {
 		r.ID = config.NewRuleID()
@@ -432,6 +460,21 @@ func (a *App) saveRule() {
 		a.status.Set("保存失败: " + err.Error())
 		return
 	}
+	if r.Workspace == "" {
+		a.status.Set("保存失败: 请选择目标项目")
+		return
+	}
+	if !a.projectExists(r.Workspace) {
+		a.status.Set("保存失败: 目标项目未登记，请刷新项目列表后重新选择")
+		return
+	}
+	a.mu.Lock()
+	employeeID := strings.TrimSpace(a.cfg.DongdongUserID)
+	a.mu.Unlock()
+	if !config.ValidDongdongUserID(employeeID) {
+		a.status.Set("保存失败: 请先在「服务器与账号」填写 6 位咚咚工号")
+		return
+	}
 	ok := a.updateConfig(func(c *config.Config) {
 		if idx := c.FindRule(r.ID); idx >= 0 {
 			c.Rules[idx] = r
@@ -445,6 +488,15 @@ func (a *App) saveRule() {
 		a.syncConfigSignals()
 		a.status.Set("规则已保存")
 	}
+}
+
+func (a *App) projectExists(path string) bool {
+	for _, p := range a.projects.Peek() {
+		if p.Path == path {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *App) deleteSelectedRule() {
@@ -513,6 +565,16 @@ func (a *App) accountPage() {
 					}).Style(s.Width(190)).OnChange(func() { a.saveGeneral() })
 				})
 				ui.Switch(a.notifyFailure, "上传失败时提醒").OnChange(func() { a.saveGeneral() })
+				a.field("咚咚通知工号（6 位数字）", func() {
+					ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
+						ui.TextInput(a.dongdongUserID).Placeholder("例如 012345").Style(s.Grow(1))
+						button("保存工号").OnClick(a.saveDongdongUserID)
+					})
+				})
+				muted("上传成功后会自动创建一次性任务处理项目文件夹，并用该工号接收咚咚通知。")
+				ui.Show(func() bool { return a.accountNotice.Get() != "" }, func() {
+					ui.Text(a.accountNotice).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+				})
 			})
 		})
 	})
@@ -528,14 +590,32 @@ func (a *App) saveAccount() {
 }
 
 func (a *App) saveGeneral() {
+	currentID := strings.TrimSpace(a.dongdongUserID.Get())
 	ok := a.updateConfig(func(c *config.Config) {
 		c.StartAtLogin = a.startAtLogin.Get()
 		c.Notify.Success = a.notifySuccess.Get()
 		c.Notify.Failure = a.notifyFailure.Get()
+		if config.ValidDongdongUserID(currentID) {
+			c.DongdongUserID = currentID
+		}
 	})
 	if !ok {
 		a.syncConfigSignals()
 	}
+}
+
+func (a *App) saveDongdongUserID() {
+	id := strings.TrimSpace(a.dongdongUserID.Get())
+	if !config.ValidDongdongUserID(id) {
+		a.accountNotice.Set("咚咚工号须为 6 位数字")
+		return
+	}
+	if !a.updateConfig(func(c *config.Config) { c.DongdongUserID = id }) {
+		a.accountNotice.Set("保存失败: 请检查服务器与账号设置")
+		return
+	}
+	a.syncConfigSignals()
+	a.accountNotice.Set("咚咚工号已保存")
 }
 
 // ---- 上传历史 ----

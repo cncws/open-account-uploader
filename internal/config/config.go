@@ -32,7 +32,7 @@ type Keywords struct {
 	Terms []string `json:"terms"`
 }
 
-// Rule 是一条监听规则：监听目录到目标目录的映射。
+// Rule 是一条监听规则：监听目录到已登记项目根目录的映射。
 type Rule struct {
 	ID           string   `json:"id"`
 	Enabled      bool     `json:"enabled"`
@@ -40,31 +40,23 @@ type Rule struct {
 	IncludeExt   []string `json:"include_ext"`
 	Keywords     Keywords `json:"keywords"`
 	ExcludeGlobs []string `json:"exclude_globs"`
-	TargetDir    string   `json:"target_dir,omitempty"`
+	Workspace    string   `json:"workspace,omitempty"`
 }
 
-// UnmarshalJSON 兼容旧配置的 workspace + target_prefix，并合并为目标目录。
+// UnmarshalJSON 兼容旧配置中的 target_prefix 与 target_dir；目标位置统一为项目路径。
 func (r *Rule) UnmarshalJSON(data []byte) error {
 	type ruleAlias Rule
 	aux := struct {
 		*ruleAlias
-		Workspace    string `json:"workspace"`
+		TargetDir    string `json:"target_dir"`
 		TargetPrefix string `json:"target_prefix"`
 	}{ruleAlias: (*ruleAlias)(r)}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
-	if strings.TrimSpace(r.TargetDir) == "" {
-		ws := strings.TrimSpace(aux.Workspace)
-		prefix := strings.Trim(aux.TargetPrefix, "/")
-		switch {
-		case ws != "" && prefix != "":
-			r.TargetDir = ws + "/" + prefix
-		case ws != "":
-			r.TargetDir = ws
-		case prefix != "":
-			r.TargetDir = prefix
-		}
+	_ = aux.TargetPrefix
+	if strings.TrimSpace(r.Workspace) == "" && strings.TrimSpace(aux.TargetDir) != "" {
+		r.Workspace = strings.TrimSpace(aux.TargetDir)
 	}
 	return nil
 }
@@ -77,12 +69,13 @@ type Notify struct {
 
 // Config 是本机配置文件内容。
 type Config struct {
-	Version      int    `json:"version"`
-	BaseURL      string `json:"base_url"`
-	Rules        []Rule `json:"rules"`
-	Notify       Notify `json:"notify"`
-	StartAtLogin bool   `json:"start_at_login"`
-	UpdateSource string `json:"update_source"`
+	Version        int    `json:"version"`
+	BaseURL        string `json:"base_url"`
+	Rules          []Rule `json:"rules"`
+	Notify         Notify `json:"notify"`
+	DongdongUserID string `json:"dongdong_user_id,omitempty"`
+	StartAtLogin   bool   `json:"start_at_login"`
+	UpdateSource   string `json:"update_source"`
 }
 
 // Default 返回带安全默认值的新配置。
@@ -171,13 +164,14 @@ func (c *Config) Normalize() {
 	if c.Notify.Success == "" {
 		c.Notify.Success = "summary"
 	}
+	c.DongdongUserID = strings.TrimSpace(c.DongdongUserID)
 	if c.Rules == nil {
 		c.Rules = []Rule{}
 	}
 	for i := range c.Rules {
 		r := &c.Rules[i]
 		r.WatchDir = strings.TrimSpace(r.WatchDir)
-		r.TargetDir = normalizeDir(r.TargetDir)
+		r.Workspace = normalizeDir(r.Workspace)
 		r.IncludeExt = normalizeExts(r.IncludeExt)
 		r.ExcludeGlobs = normalizeStrings(r.ExcludeGlobs)
 		r.Keywords.Mode = strings.ToLower(strings.TrimSpace(r.Keywords.Mode))
@@ -258,6 +252,9 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("成功通知方式非法: %q", c.Notify.Success)
 	}
+	if c.DongdongUserID != "" && !ValidDongdongUserID(c.DongdongUserID) {
+		return errors.New("咚咚工号须为 6 位数字")
+	}
 	seen := map[string]bool{}
 	for i, r := range c.Rules {
 		if err := r.Validate(); err != nil {
@@ -294,8 +291,10 @@ func (r Rule) Validate() error {
 	if strings.TrimSpace(r.WatchDir) == "" {
 		return errors.New("监听文件夹不能为空")
 	}
-	if err := validateTargetDir(r.TargetDir); err != nil {
-		return err
+	if r.Workspace != "" {
+		if err := validateDirPath(r.Workspace); err != nil {
+			return err
+		}
 	}
 	if r.Keywords.Mode != "any" && r.Keywords.Mode != "all" {
 		return fmt.Errorf("关键字匹配模式非法: %q", r.Keywords.Mode)
@@ -303,7 +302,7 @@ func (r Rule) Validate() error {
 	return nil
 }
 
-func validateTargetDir(dir string) error {
+func validateDirPath(dir string) error {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return nil
@@ -337,6 +336,19 @@ func (c Config) FindRule(id string) int {
 		}
 	}
 	return -1
+}
+
+// ValidDongdongUserID 判断是否为 6 位数字咚咚员工工号。
+func ValidDongdongUserID(id string) bool {
+	if len(id) != 6 {
+		return false
+	}
+	for _, r := range id {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // TargetName 按内容寻址生成上传文件名。

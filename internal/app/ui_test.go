@@ -13,6 +13,7 @@ import (
 	"github.com/cncws/open-account-uploader/internal/auth"
 	"github.com/cncws/open-account-uploader/internal/config"
 	"github.com/cncws/open-account-uploader/internal/ledger"
+	"github.com/cncws/open-account-uploader/internal/task"
 )
 
 type memStore map[string]string
@@ -45,8 +46,17 @@ func hasText(tt *ui.Tester, want string) bool {
 	return false
 }
 
+func prepareProjectContext(t *testing.T, a *App) {
+	t.Helper()
+	if !a.updateConfig(func(c *config.Config) { c.DongdongUserID = "012345" }) {
+		t.Fatal("save employee id failed")
+	}
+	a.projects.Set([]task.Project{{Path: "丙项目/材料收件箱", Model: "p/m", Thinking: "high"}})
+}
+
 func TestUIRuleCreateEditDelete(t *testing.T) {
 	a := newTestApp(t)
+	prepareProjectContext(t, a)
 	tt := ui.NewTester(a.settingsView, 1000, 720)
 	defer tt.Close()
 
@@ -57,17 +67,14 @@ func TestUIRuleCreateEditDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !hasText(tt, "新建规则") {
+	if !hasText(tt, "新建规则") || !hasText(tt, "目标项目") {
 		t.Fatal("new rule editor not shown")
-	}
-	if hasText(tt, "读取项目列表") || hasText(tt, "从服务器项目列表选择") {
-		t.Fatalf("project list UI still shown: %v", tt.Texts())
 	}
 	a.editDir.Set(filepath.Join(t.TempDir(), "收件箱"))
 	a.editExt.Set("pdf, .PDF, xlsx")
 	a.editKeywords.Set("开户，回单")
 	a.editMode.Set("all")
-	a.editTargetDir.Set("丙项目/材料收件箱")
+	a.editWorkspace.Set("丙项目/材料收件箱")
 	tt.Frame()
 	if !hasText(tt, "丙项目/材料收件箱/文件名-内容摘要.pdf") {
 		t.Fatalf("target preview spacing: %v", tt.Texts())
@@ -85,8 +92,11 @@ func TestUIRuleCreateEditDelete(t *testing.T) {
 		t.Fatalf("rules = %+v", cfg.Rules)
 	}
 	r := cfg.Rules[0]
-	if r.ID == "" || !r.Enabled || r.TargetDir != "丙项目/材料收件箱" {
+	if r.ID == "" || !r.Enabled || r.Workspace != "丙项目/材料收件箱" {
 		t.Fatalf("rule = %+v", r)
+	}
+	if cfg.DongdongUserID != "012345" {
+		t.Fatalf("employee id = %q", cfg.DongdongUserID)
 	}
 	if strings.Join(r.IncludeExt, ",") != "pdf,xlsx" || strings.Join(r.Keywords.Terms, ",") != "开户,回单" || r.Keywords.Mode != "all" {
 		t.Fatalf("normalize = %+v", r)
@@ -118,7 +128,7 @@ func TestUIRuleCreateEditDelete(t *testing.T) {
 	}
 }
 
-func TestRuleCanTargetHomeDirectory(t *testing.T) {
+func TestRuleRequiresRegisteredProjectAndEmployeeID(t *testing.T) {
 	a := newTestApp(t)
 	tt := ui.NewTester(a.settingsView, 1000, 720)
 	defer tt.Close()
@@ -128,11 +138,43 @@ func TestRuleCanTargetHomeDirectory(t *testing.T) {
 	tt.Frame()
 	a.editDir.Set(filepath.Join(t.TempDir(), "收件箱"))
 	a.editExt.Set("pdf")
-	a.editTargetDir.Set("")
 	tt.Frame()
-	if !hasText(tt, "文件名-内容摘要.pdf") {
-		t.Fatalf("home preview: %v", tt.Texts())
+	if !hasText(tt, "尚未读取到已登记项目") {
+		t.Fatalf("empty project hint missing: %v", tt.Texts())
 	}
+	// 未选项目
+	if err := tt.Click("保存规则"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !hasText(tt, "请选择目标项目") {
+		t.Fatalf("missing project not rejected: %v", tt.Texts())
+	}
+	// 项目未登记
+	a.editWorkspace.Set("丙项目")
+	tt.Frame()
+	if err := tt.Click("保存规则"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !hasText(tt, "目标项目未登记") {
+		t.Fatalf("unregistered project not rejected: %v", tt.Texts())
+	}
+	// 已登记但未填工号
+	a.projects.Set([]task.Project{{Path: "丙项目"}})
+	tt.Frame()
+	if err := tt.Click("保存规则"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !hasText(tt, "6 位咚咚工号") {
+		t.Fatalf("missing employee id not rejected: %v", tt.Texts())
+	}
+	// 填好工号后可保存
+	if !a.updateConfig(func(c *config.Config) { c.DongdongUserID = "012345" }) {
+		t.Fatal("save employee id failed")
+	}
+	tt.Frame()
 	if err := tt.Click("保存规则"); err != nil {
 		t.Fatal(err)
 	}
@@ -141,11 +183,11 @@ func TestRuleCanTargetHomeDirectory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Rules) != 1 || cfg.Rules[0].TargetDir != "" {
-		t.Fatalf("home rule = %+v", cfg.Rules)
+	if len(cfg.Rules) != 1 || cfg.Rules[0].Workspace != "丙项目" {
+		t.Fatalf("rule = %+v", cfg.Rules)
 	}
 	if hasText(tt, "保存失败") {
-		t.Fatalf("home rule save failed: %v", tt.Texts())
+		t.Fatalf("rule save failed: %v", tt.Texts())
 	}
 }
 
@@ -192,6 +234,29 @@ func TestUIAccountAndUpdateSettingsPersist(t *testing.T) {
 	if got := a2.authError.Peek(); !strings.Contains(got, "浏览器") || strings.Contains(got, "请先填写服务器地址") || strings.Contains(got, "HTTPS") {
 		t.Fatalf("auth uses stale base url or rejects http: %q", got)
 	}
+	// 保存咚咚工号
+	a.dongdongUserID.Set("12")
+	tt.Frame()
+	if err := tt.Click("保存工号"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !hasText(tt, "6 位数字") {
+		t.Fatalf("bad employee id accepted: %v", tt.Texts())
+	}
+	a.dongdongUserID.Set("012345")
+	tt.Frame()
+	if err := tt.Click("保存工号"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !hasText(tt, "咚咚工号已保存") {
+		t.Fatalf("employee id not saved: %v", tt.Texts())
+	}
+	cfg, _ = config.Load(a.cfgPath)
+	if cfg.DongdongUserID != "012345" {
+		t.Fatalf("employee id = %q", cfg.DongdongUserID)
+	}
 	// 修改通知与开机启动
 	a.notifySuccess.Set("each")
 	tt.Frame()
@@ -208,7 +273,7 @@ func TestUIAccountAndUpdateSettingsPersist(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !hasText(tt, "版本 0.1.0") || !hasText(tt, "镜像源") {
+	if !hasText(tt, "版本 0.2.0") || !hasText(tt, "镜像源") {
 		t.Fatalf("about page: %v", tt.Texts())
 	}
 	a.updateSource.Set(config.UpdateSourceGitHub)
@@ -350,7 +415,7 @@ func TestPersistenceAcrossRestart(t *testing.T) {
 	}
 	if ok := a.updateConfig(func(c *config.Config) {
 		c.BaseURL = "https://cordis.example.test/"
-		c.Rules = []config.Rule{{ID: "r1", Enabled: true, WatchDir: filepath.Join(dir, "in"), IncludeExt: []string{"pdf"}, Keywords: config.Keywords{Mode: "any", Terms: []string{}}, TargetDir: "丙项目/收件箱"}}
+		c.Rules = []config.Rule{{ID: "r1", Enabled: true, WatchDir: filepath.Join(dir, "in"), IncludeExt: []string{"pdf"}, Keywords: config.Keywords{Mode: "any", Terms: []string{}}, Workspace: "丙项目/收件箱"}}
 	}); !ok {
 		t.Fatal("update config failed")
 	}
@@ -358,7 +423,7 @@ func TestPersistenceAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.cfg.BaseURL != "https://cordis.example.test" || len(b.cfg.Rules) != 1 || b.cfg.Rules[0].TargetDir != "丙项目/收件箱" {
+	if b.cfg.BaseURL != "https://cordis.example.test" || len(b.cfg.Rules) != 1 || b.cfg.Rules[0].Workspace != "丙项目/收件箱" {
 		t.Fatalf("reloaded = %+v", b.cfg)
 	}
 }

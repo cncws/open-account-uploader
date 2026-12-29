@@ -17,7 +17,7 @@ func testRule(dir string) config.Rule {
 		IncludeExt:   []string{"pdf", "zip"},
 		Keywords:     config.Keywords{Mode: "any", Terms: []string{"开户", "合同"}},
 		ExcludeGlobs: []string{"*.tmp"},
-		TargetDir:    "丙项目/材料收件箱",
+		Workspace:    "丙项目/材料收件箱",
 	}
 }
 

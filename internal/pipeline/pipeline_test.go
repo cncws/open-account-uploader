@@ -91,7 +91,7 @@ func setup(t *testing.T, f *fakeServer) (*Engine, config.Rule, string, *httptest
 	rule := config.Rule{
 		ID: "r1", Enabled: true, WatchDir: watchDir,
 		IncludeExt: []string{"pdf"}, Keywords: config.Keywords{Mode: "any", Terms: []string{}},
-		TargetDir: "丙项目/材料收件箱",
+		Workspace: "丙项目/材料收件箱",
 	}
 	cfg := config.Default()
 	cfg.BaseURL = srv.URL + "/"
@@ -138,22 +138,19 @@ func TestProcessUploadSuccess(t *testing.T) {
 	}
 }
 
-func TestProcessUploadsToHomeWhenTargetDirEmpty(t *testing.T) {
+func TestProcessRejectsRuleWithoutWorkspace(t *testing.T) {
 	f := &fakeServer{}
 	e, rule, watchDir, _ := setup(t, f)
 	cfg := e.config()
-	cfg.Rules[0].TargetDir = ""
+	cfg.Rules[0].Workspace = ""
 	e.SetConfig(cfg)
 	p := writePDF(t, watchDir, "开户证明.pdf", validPDF)
 	rec, err := e.Process(context.Background(), watch.Candidate{RuleID: rule.ID, SourcePath: p})
-	if err != nil || rec.State != ledger.Uploaded {
-		t.Fatalf("state=%s err=%v", rec.State, err)
+	if err == nil || !strings.Contains(err.Error(), "未选择目标项目") || rec.State != "" {
+		t.Fatalf("rec=%+v err=%v", rec, err)
 	}
-	if rec.Workspace != "" || strings.Contains(rec.TargetPath, "/") {
-		t.Fatalf("home target = %q / %q", rec.Workspace, rec.TargetPath)
-	}
-	if f.uploads != 1 || strings.Contains(f.lastQuery, "workspace=") || !strings.Contains(f.lastQuery, "path=") {
-		t.Fatalf("uploads=%d query=%q", f.uploads, f.lastQuery)
+	if f.uploads != 0 {
+		t.Fatalf("uploads=%d", f.uploads)
 	}
 }
 

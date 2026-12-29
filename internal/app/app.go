@@ -22,6 +22,7 @@ import (
 	"github.com/cncws/open-account-uploader/internal/config"
 	"github.com/cncws/open-account-uploader/internal/ledger"
 	"github.com/cncws/open-account-uploader/internal/pipeline"
+	"github.com/cncws/open-account-uploader/internal/task"
 	"github.com/cncws/open-account-uploader/internal/updatefeed"
 	"github.com/cncws/open-account-uploader/internal/watch"
 )
@@ -30,7 +31,7 @@ const (
 	updateRepo  = "cncws/open-account-uploader"
 	ruleNewID   = "__new__"
 	appName     = "开户文件上传助手"
-	appVersion  = "0.1.0"
+	appVersion  = "0.2.0"
 	windowTitle = appName
 )
 
@@ -97,6 +98,10 @@ type App struct {
 	successLast  ledger.Record
 	successTimer *time.Timer
 
+	taskMu      sync.Mutex
+	taskBatches map[string]*taskBatch
+	taskCreator func(ctx context.Context, workspace, employeeID string) (string, error)
+
 	// 界面状态信号（仅主线程读写，后台事件经 dispatch/Post 送达）
 	page             *ui.Signal[string]
 	rules            *ui.Signal[[]config.Rule]
@@ -105,7 +110,7 @@ type App struct {
 	editExt          *ui.Signal[string]
 	editKeywords     *ui.Signal[string]
 	editMode         *ui.Signal[string]
-	editTargetDir    *ui.Signal[string]
+	editWorkspace    *ui.Signal[string]
 	showDelete       *ui.Signal[bool]
 	rev              *ui.Signal[int]
 	status           *ui.Signal[string]
@@ -127,7 +132,21 @@ type App struct {
 	activeMemo       *ui.Memo[[]ledger.Record]
 	summaryMemo      *ui.Memo[ledger.Summary]
 	detailMemo       *ui.Memo[[]ledger.Record]
+	projects         *ui.Signal[[]task.Project]
+	projectPaths     *ui.Memo[[]string]
+	dongdongUserID   *ui.Signal[string]
+	accountNotice    *ui.Signal[string]
 }
+
+type taskBatch struct {
+	count int
+	gen   int
+	timer *time.Timer
+	rule  string
+}
+
+// taskBatchDelay 是合并同一目标目录上传事件的时间窗口；测试可缩短。
+var taskBatchDelay = 3 * time.Second
 
 // Options 构造 App 的依赖；测试可替换存储、浏览器打开与 HTTP 客户端。
 type Options struct {
@@ -207,6 +226,8 @@ func newApp(opts Options) (*App, error) {
 		Notify:     a.onPipelineEvent,
 		OnChange:   a.onLedgerChange,
 	})
+	a.taskBatches = map[string]*taskBatch{}
+	a.taskCreator = a.createProcessingTask
 	a.candCh = make(chan watch.Candidate, 32)
 	return a, nil
 }
@@ -263,6 +284,9 @@ func (a *App) ready() {
 		_ = mygo.App.SetOpenAtLogin(true)
 	}
 	a.setupTray()
+	if _, err := a.authMgr.Credential(); err == nil {
+		go a.fetchProjects()
+	}
 	_ = a.scanner.Baseline()
 	go a.worker()
 	go a.watchLoop()
@@ -470,6 +494,9 @@ func (a *App) onPipelineEvent(kind string, rec ledger.Record) {
 	a.appendLog("info", "upload_"+kind, map[string]any{
 		"rule": rec.RuleName, "source": rec.SourcePath, "target": targetLocation(rec.Workspace, rec.TargetPath), "state": rec.State, "error": rec.Error,
 	})
+	if kind == "uploaded" || kind == "exists" {
+		a.queueTaskBatch(rec)
+	}
 	if !a.notificationsEnabled {
 		return
 	}
@@ -687,6 +714,9 @@ func (a *App) doLogin() {
 		a.authSubject.Set(label)
 		a.status.Set("已登录：" + label)
 	})
+	if err == nil {
+		go a.fetchProjects()
+	}
 }
 
 func (a *App) checkLogin() {
@@ -724,8 +754,154 @@ func (a *App) logout() {
 	a.dispatch(func() {
 		a.authSubject.Set("")
 		a.authError.Set("")
+		a.projects.Set(nil)
 		a.status.Set("已退出登录")
 	})
+}
+
+func (a *App) queueTaskBatch(rec ledger.Record) {
+	ws := strings.TrimSpace(rec.Workspace)
+	if ws == "" {
+		return
+	}
+	a.taskMu.Lock()
+	defer a.taskMu.Unlock()
+	if a.taskBatches == nil {
+		a.taskBatches = map[string]*taskBatch{}
+	}
+	b := a.taskBatches[ws]
+	if b == nil {
+		b = &taskBatch{}
+		a.taskBatches[ws] = b
+	}
+	b.count++
+	b.gen++
+	b.rule = rec.RuleName
+	if b.timer != nil {
+		b.timer.Stop()
+	}
+	gen := b.gen
+	b.timer = time.AfterFunc(taskBatchDelay, func() { a.flushTaskBatch(ws, b, gen) })
+}
+
+func (a *App) flushTaskBatch(workspace string, batch *taskBatch, gen int) {
+	a.taskMu.Lock()
+	current, ok := a.taskBatches[workspace]
+	if !ok || current != batch || batch.gen != gen {
+		a.taskMu.Unlock()
+		return
+	}
+	delete(a.taskBatches, workspace)
+	count := batch.count
+	a.taskMu.Unlock()
+
+	a.mu.Lock()
+	cfg := a.cfg
+	a.mu.Unlock()
+	employeeID := strings.TrimSpace(cfg.DongdongUserID)
+	if !config.ValidDongdongUserID(employeeID) {
+		msg := "请先在「服务器与账号」填写 6 位咚咚工号"
+		a.appendLog("error", "task_create_failed", map[string]any{"workspace": workspace, "error": msg, "files": count})
+		a.notifyTaskFailure("未能创建处理任务", msg)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	creator := a.taskCreator
+	if creator == nil {
+		creator = a.createProcessingTask
+	}
+	id, err := creator(ctx, workspace, employeeID)
+	if err != nil {
+		a.appendLog("error", "task_create_failed", map[string]any{"workspace": workspace, "error": err.Error(), "files": count})
+		a.notifyTaskFailure("创建处理任务失败", err.Error())
+		return
+	}
+	a.appendLog("info", "task_created", map[string]any{"workspace": workspace, "task_id": id, "files": count})
+	if a.notificationsEnabled && mygo.NotificationsSupported() {
+		showNotification(mygo.NotificationOptions{
+			ID: "task-created", Title: "已创建处理任务",
+			Body: "文件夹 " + workspace + " · 任务 #" + id, Level: mygo.NotificationPassive,
+		})
+	}
+}
+
+func (a *App) notifyTaskFailure(title, detail string) {
+	if !a.notificationsEnabled || !mygo.NotificationsSupported() {
+		return
+	}
+	runes := []rune(detail)
+	if len(runes) > 140 {
+		detail = string(runes[:140]) + "…"
+	}
+	showNotification(mygo.NotificationOptions{ID: "task-failure", Title: title, Body: detail, Level: mygo.NotificationActive})
+}
+
+func (a *App) fetchProjects() {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	a.mu.Lock()
+	base := a.cfg.BaseURL
+	a.mu.Unlock()
+	tok, err := a.token()
+	if err != nil {
+		a.dispatch(func() { a.status.Set("读取项目列表失败: 尚未登录") })
+		return
+	}
+	client, err := task.New(base, tok, a.http)
+	if err != nil {
+		a.dispatch(func() { a.status.Set("读取项目列表失败: " + err.Error()) })
+		return
+	}
+	projects, err := client.Projects(ctx)
+	if err != nil {
+		a.dispatch(func() { a.status.Set("读取项目列表失败: " + err.Error()) })
+		return
+	}
+	a.dispatch(func() { a.projects.Set(projects) })
+}
+
+func (a *App) createProcessingTask(ctx context.Context, workspace, employeeID string) (string, error) {
+	a.mu.Lock()
+	base := a.cfg.BaseURL
+	a.mu.Unlock()
+	tok, err := a.token()
+	if err != nil {
+		return "", errors.New("尚未登录或登录凭证失效")
+	}
+	client, err := task.New(base, tok, a.http)
+	if err != nil {
+		return "", err
+	}
+	projects, err := client.Projects(ctx)
+	if err != nil {
+		return "", err
+	}
+	var meta *task.Project
+	for i := range projects {
+		if projects[i].Path == workspace {
+			meta = &projects[i]
+			break
+		}
+	}
+	if meta == nil {
+		return "", fmt.Errorf("项目未登记或目录不在盘: %s", workspace)
+	}
+	model := strings.TrimSpace(meta.Model)
+	thinking := ""
+	if model != "" {
+		thinking = strings.TrimSpace(meta.Thinking)
+	} else {
+		models, err := client.Models(ctx)
+		if err != nil {
+			return "", err
+		}
+		if len(models) == 0 {
+			return "", errors.New("服务器没有可用模型")
+		}
+		model = models[0]
+	}
+	return client.CreateOnce(ctx, workspace, task.Title(workspace), task.BuildPrompt(workspace, employeeID), model, thinking, time.Now())
 }
 
 func targetLocation(dir, name string) string {
