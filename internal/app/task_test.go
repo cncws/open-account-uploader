@@ -19,6 +19,30 @@ import (
 	"github.com/cncws/open-account-uploader/internal/ledger"
 )
 
+func waitLogContains(t *testing.T, logDir string, wants ...string) {
+	t.Helper()
+	path := filepath.Join(logDir, "app-"+time.Now().Format("20060102")+".jsonl")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		raw, _ := os.ReadFile(path)
+		logs := string(raw)
+		ok := true
+		for _, want := range wants {
+			if !strings.Contains(logs, want) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("logs missing %v: %s", wants, logs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func TestTaskBatchMergesSameWorkspace(t *testing.T) {
 	a := newTestApp(t)
 	oldDelay := taskBatchDelay
@@ -64,11 +88,7 @@ func TestTaskBatchMergesSameWorkspace(t *testing.T) {
 	if calls["1844|012345"] != 1 || calls["p2|012345"] != 1 {
 		t.Fatalf("calls = %v", calls)
 	}
-	rawLogs, _ := os.ReadFile(filepath.Join(a.logDir, "app-"+time.Now().Format("20060102")+".jsonl"))
-	logs := string(rawLogs)
-	if !strings.Contains(logs, `"files":3`) || !strings.Contains(logs, `"files":1`) || !strings.Contains(logs, `"task_id":"7"`) {
-		t.Fatalf("logs = %s", logs)
-	}
+	waitLogContains(t, a.logDir, `"files":3`, `"files":1`, `"task_id":"7"`)
 }
 
 func TestTaskBatchRequiresEmployeeID(t *testing.T) {
@@ -86,10 +106,7 @@ func TestTaskBatchRequiresEmployeeID(t *testing.T) {
 	if called {
 		t.Fatal("task created without employee id")
 	}
-	rawLogs, _ := os.ReadFile(filepath.Join(a.logDir, "app-"+time.Now().Format("20060102")+".jsonl"))
-	if !strings.Contains(string(rawLogs), "task_create_failed") || !strings.Contains(string(rawLogs), "6 位咚咚工号") {
-		t.Fatalf("logs = %s", rawLogs)
-	}
+	waitLogContains(t, a.logDir, "task_create_failed", "6 位咚咚工号")
 }
 
 func TestCreateProcessingTaskUsesProjectDefaultsAndFallback(t *testing.T) {

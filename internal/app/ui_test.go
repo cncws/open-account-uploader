@@ -273,7 +273,7 @@ func TestUIAccountAndUpdateSettingsPersist(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !hasText(tt, "版本 0.2.0") || !hasText(tt, "镜像源") {
+	if !hasText(tt, "版本 0.2.1") || !hasText(tt, "镜像源") {
 		t.Fatalf("about page: %v", tt.Texts())
 	}
 	a.updateSource.Set(config.UpdateSourceGitHub)
