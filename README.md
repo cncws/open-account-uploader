@@ -1,2 +1,7 @@
-# open-account-uploader-releases
-开户文件上传助手 独立发布与自动更新资产仓库
+# 开户文件上传助手 · 发布仓库
+
+本仓库仅用于分发 **开户文件上传助手** 的安装包与自动更新资产，不包含源码。
+
+- Release 资产由内部 CI 通过 `go tool mygo build -upload` 上传并签名。
+- 安装后的客户端只接受使用内置 Ed25519 公钥验签通过的更新。
+- 更新清单为 `update-<target>.json`；请勿手动修改或删除历史 Release 资产，差量更新依赖最近几个版本。
