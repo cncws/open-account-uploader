@@ -365,7 +365,7 @@ func (a *App) targetPreview() string {
 		prefix += "/"
 	}
 	ext := firstExt(a.editExt.Get())
-	return workspace + " / " + prefix + "文件名-内容摘要" + ext
+	return workspace + "/" + prefix + "文件名-内容摘要" + ext
 }
 
 func firstExt(raw string) string {
@@ -426,14 +426,7 @@ func (a *App) fetchProjects() {
 		a.dispatch(func() { a.status.Set("读取项目列表失败: " + err.Error()) })
 		return
 	}
-	a.dispatch(func() {
-		a.projects.Set(projects)
-		if len(projects) == 0 {
-			a.status.Set("服务器上没有可上传的项目")
-		} else {
-			a.status.Set(fmt.Sprintf("已读取 %d 个项目", len(projects)))
-		}
-	})
+	a.dispatch(func() { a.projects.Set(projects) })
 }
 
 func (a *App) pickFolder() {

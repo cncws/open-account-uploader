@@ -67,6 +67,9 @@ func TestUIRuleCreateEditDelete(t *testing.T) {
 	a.editWorkspace.Set("丙项目")
 	a.editPrefix.Set("材料收件箱/")
 	tt.Frame()
+	if !hasText(tt, "丙项目/材料收件箱/文件名-内容摘要.pdf") {
+		t.Fatalf("target preview spacing: %v", tt.Texts())
+	}
 	if err := tt.Click("保存规则"); err != nil {
 		t.Fatal(err)
 	}
