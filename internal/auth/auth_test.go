@@ -17,11 +17,15 @@ import (
 type memStore struct {
 	mu   sync.Mutex
 	data map[string]string
+	gets int
+	sets int
+	dels int
 }
 
 func (m *memStore) Get(key string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.gets++
 	v, ok := m.data[key]
 	if !ok {
 		return "", ErrNotFound
@@ -31,6 +35,7 @@ func (m *memStore) Get(key string) (string, error) {
 func (m *memStore) Set(key, value string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.sets++
 	if m.data == nil {
 		m.data = map[string]string{}
 	}
@@ -40,6 +45,7 @@ func (m *memStore) Set(key, value string) error {
 func (m *memStore) Delete(key string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.dels++
 	if _, ok := m.data[key]; !ok {
 		return ErrNotFound
 	}
@@ -168,6 +174,55 @@ func TestProfileFallsBackWhenDisplayNameAbsentOrInvalid(t *testing.T) {
 	id, err = m.Profile(context.Background(), token)
 	if err != nil || id.DisplayName != "张三" {
 		t.Fatalf("display name: %+v, %v", id, err)
+	}
+}
+
+func TestCredentialCachedAndRefreshSingleAccess(t *testing.T) {
+	token := "sk_" + strings.Repeat("c", 43)
+	display := atomic.Value{}
+	display.Store("张三")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/authorization/me" || r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(`{"subject":"user:4","display_name":"` + display.Load().(string) + `"}`))
+	}))
+	defer srv.Close()
+	store := &memStore{}
+	m := New(srv.URL+"/", store, srv.Client(), nil)
+	raw, _ := json.Marshal(Credential{BaseURL: m.baseURL, Token: token, Subject: "user:4"})
+	store.data = map[string]string{m.storeKey(): string(raw)}
+	if _, err := m.Token(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Credential(); err != nil {
+		t.Fatal(err)
+	}
+	if store.gets != 1 {
+		t.Fatalf("credential read %d times, want 1", store.gets)
+	}
+	if id, err := m.Refresh(context.Background()); err != nil || id.DisplayName != "张三" {
+		t.Fatalf("refresh = %+v, %v", id, err)
+	}
+	if store.gets != 1 || store.sets != 1 {
+		t.Fatalf("after refresh gets=%d sets=%d", store.gets, store.sets)
+	}
+	// 展示名未变化时再次校验不应读写钥匙串。
+	if _, err := m.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if store.gets != 1 || store.sets != 1 {
+		t.Fatalf("second refresh gets=%d sets=%d", store.gets, store.sets)
+	}
+	if saved, err := m.Credential(); err != nil || saved.DisplayName != "张三" {
+		t.Fatalf("saved = %+v, %v", saved, err)
+	}
+	if err := m.Logout(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Token(); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("after logout err = %v", err)
 	}
 }
 

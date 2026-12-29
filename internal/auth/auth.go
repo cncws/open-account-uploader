@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -61,6 +62,10 @@ type Manager struct {
 	timeout      time.Duration
 	clientName   string
 	callbackOnly bool
+
+	mu     sync.Mutex
+	loaded bool
+	cached *Credential
 }
 
 // New 创建授权管理器。timeout 为等待浏览器授权的时间，0 表示 300 秒。
@@ -102,25 +107,39 @@ func (m *Manager) Token() (string, error) {
 	return cred.Token, nil
 }
 
-// Credential 读取并校验本地凭证记录。
+// Credential 读取并校验本地凭证记录；同一进程内只访问一次系统凭据存储。
 func (m *Manager) Credential() (Credential, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.loaded {
+		if m.cached == nil {
+			return Credential{}, ErrNotFound
+		}
+		return *m.cached, nil
+	}
 	if m.store == nil {
+		m.loaded = true
 		return Credential{}, ErrNotFound
 	}
 	raw, err := m.store.Get(m.storeKey())
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
+			m.loaded = true
 			return Credential{}, ErrNotFound
 		}
 		return Credential{}, fmt.Errorf("读取凭证失败: %w", err)
 	}
 	var cred Credential
 	if err := json.Unmarshal([]byte(raw), &cred); err != nil {
+		m.loaded = true
 		return Credential{}, errors.New("本地凭证损坏")
 	}
 	if cred.BaseURL != m.baseURL || !tokenPattern.MatchString(cred.Token) || cred.Subject == "" {
+		m.loaded = true
 		return Credential{}, ErrNotFound
 	}
+	m.loaded = true
+	m.cached = &cred
 	return cred, nil
 }
 
@@ -131,9 +150,16 @@ func (m *Manager) Logout() error {
 	}
 	err := m.store.Delete(m.storeKey())
 	if errors.Is(err, ErrNotFound) {
-		return nil
+		err = nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.loaded = true
+	m.cached = nil
+	m.mu.Unlock()
+	return nil
 }
 
 // Me 用给定令牌验证授权主体；令牌为空时读取本地凭证。
@@ -184,16 +210,24 @@ func (m *Manager) Profile(ctx context.Context, token string) (Identity, error) {
 }
 
 // Refresh 读取最新账号信息，并把展示名写回本地凭证；旧服务端缺少展示名时保留主体。
+// 凭证读取走进程内缓存，避免一次校验重复触发系统钥匙串授权。
 func (m *Manager) Refresh(ctx context.Context) (Identity, error) {
-	id, err := m.Profile(ctx, "")
+	cred, err := m.Credential()
 	if err != nil {
 		return Identity{}, err
 	}
-	cred, err := m.Credential()
-	if err == nil && id.DisplayName != "" && cred.DisplayName != id.DisplayName {
-		cred.DisplayName = id.DisplayName
-		if raw, merr := json.Marshal(cred); merr == nil {
+	id, err := m.Profile(ctx, cred.Token)
+	if err != nil {
+		return Identity{}, err
+	}
+	if id.DisplayName != "" && cred.DisplayName != id.DisplayName {
+		updated := cred
+		updated.DisplayName = id.DisplayName
+		if raw, merr := json.Marshal(updated); merr == nil {
 			_ = m.store.Set(m.storeKey(), string(raw))
+			m.mu.Lock()
+			m.cached = &updated
+			m.mu.Unlock()
 		}
 	}
 	return id, nil
@@ -383,6 +417,11 @@ func (m *Manager) Login(ctx context.Context) (Credential, error) {
 	if err := m.store.Set(m.storeKey(), string(rawCred)); err != nil {
 		return Credential{}, fmt.Errorf("保存凭证失败: %w", err)
 	}
+	cached := cred
+	m.mu.Lock()
+	m.loaded = true
+	m.cached = &cached
+	m.mu.Unlock()
 	return cred, nil
 }
 
