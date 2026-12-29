@@ -121,14 +121,13 @@ func (c *Client) Upload(ctx context.Context, workspace, path string, file *os.Fi
 	if c.token == "" {
 		return Result{Class: ClassUnauthorized}, ErrNoToken
 	}
-	if workspace == "" {
-		return Result{}, errors.New("目标目录不能为空")
-	}
 	if path == "" || strings.Contains(path, "\\") {
 		return Result{}, errors.New("上传路径须为非空 POSIX 相对路径")
 	}
 	q := url.Values{}
-	q.Set("workspace", workspace)
+	if workspace != "" {
+		q.Set("workspace", workspace)
+	}
 	q.Set("path", path)
 	target := c.endpoint("fs/upload") + "?" + q.Encode()
 	body := io.NewSectionReader(file, 0, size)

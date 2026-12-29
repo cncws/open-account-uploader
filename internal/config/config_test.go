@@ -60,8 +60,8 @@ func TestValidateRejectsBadRules(t *testing.T) {
 		t.Fatal("backslash target dir accepted")
 	}
 	cfg.Rules[0].TargetDir = ""
-	if err := cfg.Validate(); err == nil {
-		t.Fatal("empty target dir accepted")
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("empty target dir rejected: %v", err)
 	}
 	cfg.Rules[0].TargetDir = "a//b"
 	if err := cfg.Validate(); err == nil {

@@ -40,7 +40,7 @@ type Rule struct {
 	IncludeExt   []string `json:"include_ext"`
 	Keywords     Keywords `json:"keywords"`
 	ExcludeGlobs []string `json:"exclude_globs"`
-	TargetDir    string   `json:"target_dir"`
+	TargetDir    string   `json:"target_dir,omitempty"`
 }
 
 // UnmarshalJSON 兼容旧配置的 workspace + target_prefix，并合并为目标目录。
@@ -306,7 +306,7 @@ func (r Rule) Validate() error {
 func validateTargetDir(dir string) error {
 	dir = strings.TrimSpace(dir)
 	if dir == "" {
-		return errors.New("目标目录不能为空")
+		return nil
 	}
 	if strings.Contains(dir, "\\") {
 		return errors.New("目标目录须使用 / 分隔")

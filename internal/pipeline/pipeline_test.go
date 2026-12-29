@@ -138,6 +138,25 @@ func TestProcessUploadSuccess(t *testing.T) {
 	}
 }
 
+func TestProcessUploadsToHomeWhenTargetDirEmpty(t *testing.T) {
+	f := &fakeServer{}
+	e, rule, watchDir, _ := setup(t, f)
+	cfg := e.config()
+	cfg.Rules[0].TargetDir = ""
+	e.SetConfig(cfg)
+	p := writePDF(t, watchDir, "开户证明.pdf", validPDF)
+	rec, err := e.Process(context.Background(), watch.Candidate{RuleID: rule.ID, SourcePath: p})
+	if err != nil || rec.State != ledger.Uploaded {
+		t.Fatalf("state=%s err=%v", rec.State, err)
+	}
+	if rec.Workspace != "" || strings.Contains(rec.TargetPath, "/") {
+		t.Fatalf("home target = %q / %q", rec.Workspace, rec.TargetPath)
+	}
+	if f.uploads != 1 || strings.Contains(f.lastQuery, "workspace=") || !strings.Contains(f.lastQuery, "path=") {
+		t.Fatalf("uploads=%d query=%q", f.uploads, f.lastQuery)
+	}
+}
+
 func TestProcessExistsAndInvalidAndLimitAndAuth(t *testing.T) {
 	t.Run("exists", func(t *testing.T) {
 		f := &fakeServer{status: http.StatusConflict}

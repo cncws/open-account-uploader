@@ -118,6 +118,37 @@ func TestUIRuleCreateEditDelete(t *testing.T) {
 	}
 }
 
+func TestRuleCanTargetHomeDirectory(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.settingsView, 1000, 720)
+	defer tt.Close()
+	if err := tt.Click("新建规则"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	a.editDir.Set(filepath.Join(t.TempDir(), "收件箱"))
+	a.editExt.Set("pdf")
+	a.editTargetDir.Set("")
+	tt.Frame()
+	if !hasText(tt, "文件名-内容摘要.pdf") {
+		t.Fatalf("home preview: %v", tt.Texts())
+	}
+	if err := tt.Click("保存规则"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	cfg, err := config.Load(a.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Rules) != 1 || cfg.Rules[0].TargetDir != "" {
+		t.Fatalf("home rule = %+v", cfg.Rules)
+	}
+	if hasText(tt, "保存失败") {
+		t.Fatalf("home rule save failed: %v", tt.Texts())
+	}
+}
+
 func TestUIAccountAndUpdateSettingsPersist(t *testing.T) {
 	a := newTestApp(t)
 	tt := ui.NewTester(a.settingsView, 1000, 720)

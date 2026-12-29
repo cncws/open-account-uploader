@@ -295,8 +295,8 @@ func (a *App) ruleEditor() {
 					return "包含任一关键字"
 				}).Style(s.Width(220))
 			})
-			a.field("目标目录", func() {
-				ui.TextInput(a.editTargetDir).Placeholder("例如 1844/test（相对个人目录的路径）").Style(s.Width(s.Fill))
+			a.field("目标目录（留空为个人目录）", func() {
+				ui.TextInput(a.editTargetDir).Placeholder("例如 1844/test；留空直接上传到个人目录").Style(s.Width(s.Fill))
 			})
 			ui.Column().Style(s.Padding(10), s.Radius(8), s.Background(s.Palette.Background), s.Gap(4), s.Width(s.Fill)).Children(func() {
 				ui.Text("目标路径预览").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
@@ -338,10 +338,11 @@ func (a *App) field(label string, input func()) {
 
 func (a *App) targetPreview() string {
 	dir := strings.Trim(strings.TrimSpace(a.editTargetDir.Get()), "/")
+	name := "文件名-内容摘要" + firstExt(a.editExt.Get())
 	if dir == "" {
-		dir = "（目标目录）"
+		return name
 	}
-	return dir + "/文件名-内容摘要" + firstExt(a.editExt.Get())
+	return dir + "/" + name
 }
 
 func firstExt(raw string) string {
