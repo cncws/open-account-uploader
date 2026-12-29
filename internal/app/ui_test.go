@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -122,15 +123,30 @@ func TestUIAccountAndUpdateSettingsPersist(t *testing.T) {
 	if !hasText(tt, "当前未登录") {
 		t.Fatalf("account page: %v", tt.Texts())
 	}
-	a.baseURL.Set("https://cordis.example.test/")
+	a.baseURL.Set("https://cordis.example.test")
 	tt.Frame()
 	if err := tt.Click("保存地址"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	cfg, _ := config.Load(a.cfgPath)
-	if cfg.BaseURL != "https://cordis.example.test/" {
+	if cfg.BaseURL != "https://cordis.example.test" {
 		t.Fatalf("base url = %q", cfg.BaseURL)
+	}
+	// 保存后授权管理器必须使用新地址（而不是初始化时的空地址），并允许 http。
+	a2, err := newApp(Options{
+		DataDir: t.TempDir(), Store: memStore{},
+		OpenBrowser: func(string) error { return errors.New("浏览器打开测试失败") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a2.updateConfig(func(c *config.Config) { c.BaseURL = "http://pycordis.localserver.test/open-account" }) {
+		t.Fatal("save base failed")
+	}
+	a2.doLogin()
+	if got := a2.authError.Peek(); !strings.Contains(got, "浏览器") || strings.Contains(got, "请先填写服务器地址") || strings.Contains(got, "HTTPS") {
+		t.Fatalf("auth uses stale base url or rejects http: %q", got)
 	}
 	// 修改通知与开机启动
 	a.notifySuccess.Set("each")
@@ -225,7 +241,7 @@ func TestPersistenceAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.cfg.BaseURL != "https://cordis.example.test/" || len(b.cfg.Rules) != 1 || b.cfg.Rules[0].Workspace != "丙项目" {
+	if b.cfg.BaseURL != "https://cordis.example.test" || len(b.cfg.Rules) != 1 || b.cfg.Rules[0].Workspace != "丙项目" {
 		t.Fatalf("reloaded = %+v", b.cfg)
 	}
 }

@@ -16,6 +16,7 @@ Windows 桌面后台工具：监听本地文件夹，把符合规则的文件上
 
 ## 目录与数据
 
+- 默认服务地址：`http://pycordis.localserver.test/open-account`（可在「服务器与账号」修改；支持 http/https）。
 - 配置文件：应用数据目录下的 `config.json`（规则、服务器地址、通知与更新偏好）。
 - 上传历史账本：`state/events.jsonl`（只追加、永不清理）。
 - 日志：`logs/app-YYYYMMDD.jsonl`。

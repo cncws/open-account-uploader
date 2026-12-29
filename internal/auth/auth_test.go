@@ -169,9 +169,16 @@ func TestLoginDeniedAndBadState(t *testing.T) {
 	}
 }
 
-func TestPlainHTTPNonLoopbackRejected(t *testing.T) {
-	m := New("http://example.com/", &memStore{}, nil, func(string) error { return nil })
-	if _, err := m.Login(context.Background()); err == nil || !strings.Contains(err.Error(), "HTTPS") {
-		t.Fatalf("plain http err = %v", err)
+func TestCheckBaseURLAllowsHTTP(t *testing.T) {
+	if err := checkBaseURL("http://pycordis.localserver.test/open-account/"); err != nil {
+		t.Fatalf("internal http rejected: %v", err)
+	}
+	if err := checkBaseURL("http://example.com/"); err != nil {
+		t.Fatalf("http rejected: %v", err)
+	}
+	for _, bad := range []string{"ftp://example.com/", "https://host/path?x=1", "https://host/path#frag", "not-a-url"} {
+		if err := checkBaseURL(bad); err == nil {
+			t.Fatalf("bad base accepted: %q", bad)
+		}
 	}
 }

@@ -345,12 +345,6 @@ func checkBaseURL(base string) error {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("服务器地址非法")
 	}
-	if u.Scheme == "http" {
-		host := u.Hostname()
-		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-			return errors.New("非本机地址的明文 HTTP 会泄露个人密钥，请使用 HTTPS")
-		}
-	}
 	return nil
 }
 

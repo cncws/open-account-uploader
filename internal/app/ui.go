@@ -561,14 +561,9 @@ func (a *App) accountPage() {
 
 func (a *App) saveAccount() {
 	url := strings.TrimSpace(a.baseURL.Get())
-	ok := a.updateConfig(func(c *config.Config) { c.BaseURL = strings.TrimRight(url, "/") + "/" })
+	ok := a.updateConfig(func(c *config.Config) { c.BaseURL = url })
 	if !ok {
 		return
-	}
-	if url == "" {
-		a.baseURL.Set("")
-	} else {
-		a.syncConfigSignals()
 	}
 	a.status.Set("服务器地址已保存")
 }

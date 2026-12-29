@@ -21,6 +21,9 @@ const (
 	UpdateSourceMirror = "mirror"
 	// UpdateSourceGitHub 只使用 GitHub 官方源。
 	UpdateSourceGitHub = "github"
+
+	// DefaultBaseURL 是内置的默认服务地址。
+	DefaultBaseURL = "http://pycordis.localserver.test/open-account"
 )
 
 // Keywords 是文件名关键字规则。
@@ -61,6 +64,7 @@ type Config struct {
 func Default() Config {
 	return Config{
 		Version:      CurrentVersion,
+		BaseURL:      DefaultBaseURL,
 		Notify:       Notify{Success: "summary", Failure: true},
 		UpdateSource: UpdateSourceMirror,
 	}
@@ -131,6 +135,10 @@ func Save(path string, cfg Config) error {
 func (c *Config) Normalize() {
 	if c.Version == 0 {
 		c.Version = CurrentVersion
+	}
+	c.BaseURL = strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
+	if c.BaseURL == "" {
+		c.BaseURL = DefaultBaseURL
 	}
 	if c.UpdateSource == "" {
 		c.UpdateSource = UpdateSourceMirror

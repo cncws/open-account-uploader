@@ -14,7 +14,7 @@ func TestLoadDefaultAndSaveRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Version != CurrentVersion || cfg.UpdateSource != UpdateSourceMirror || !cfg.Notify.Failure {
+	if cfg.Version != CurrentVersion || cfg.UpdateSource != UpdateSourceMirror || !cfg.Notify.Failure || cfg.BaseURL != DefaultBaseURL {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	cfg.Rules = []Rule{{
@@ -74,6 +74,20 @@ func TestValidateRejectsBadRules(t *testing.T) {
 	cfg.BaseURL = "https://host/path?x=1"
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("query base url accepted")
+	}
+}
+
+func TestBaseURLNormalizesAndDefaults(t *testing.T) {
+	cfg := Default()
+	cfg.BaseURL = "http://pycordis.localserver.test/open-account/"
+	cfg.Normalize()
+	if cfg.BaseURL != DefaultBaseURL {
+		t.Fatalf("base = %q", cfg.BaseURL)
+	}
+	cfg.BaseURL = " "
+	cfg.Normalize()
+	if cfg.BaseURL != DefaultBaseURL {
+		t.Fatalf("empty base = %q", cfg.BaseURL)
 	}
 }
 

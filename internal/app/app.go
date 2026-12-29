@@ -601,7 +601,7 @@ func (a *App) updateConfig(fn func(*config.Config)) bool {
 	a.mu.Lock()
 	a.cfg = next
 	a.mu.Unlock()
-	if err := a.persist(); err != nil {
+	if err := a.persist(old); err != nil {
 		a.mu.Lock()
 		a.cfg = old
 		a.mu.Unlock()
@@ -613,7 +613,7 @@ func (a *App) updateConfig(fn func(*config.Config)) bool {
 }
 
 // persist 保存配置并应用：更新引擎规则、重建扫描基线、授权地址与更新源。
-func (a *App) persist() error {
+func (a *App) persist(prev config.Config) error {
 	a.mu.Lock()
 	cfg := cloneConfig(a.cfg)
 	a.mu.Unlock()
@@ -625,8 +625,8 @@ func (a *App) persist() error {
 		return err
 	}
 	a.mu.Lock()
-	prevBase := a.cfg.BaseURL
-	prevLogin := a.cfg.StartAtLogin
+	prevBase := prev.BaseURL
+	prevLogin := prev.StartAtLogin
 	a.cfg = cfg
 	a.mu.Unlock()
 	a.engine.SetConfig(cfg)
