@@ -40,9 +40,16 @@ type Store interface {
 
 // Credential 是保存的授权记录。
 type Credential struct {
-	BaseURL string `json:"base_url"`
-	Token   string `json:"token"`
-	Subject string `json:"subject"`
+	BaseURL     string `json:"base_url"`
+	Token       string `json:"token"`
+	Subject     string `json:"subject"`
+	DisplayName string `json:"display_name,omitempty"`
+}
+
+// Identity 是 /authorization/me 返回的当前账号；DisplayName 可缺省，仅用于显示。
+type Identity struct {
+	Subject     string
+	DisplayName string
 }
 
 // Manager 管理某个服务器地址的授权。
@@ -131,38 +138,77 @@ func (m *Manager) Logout() error {
 
 // Me 用给定令牌验证授权主体；令牌为空时读取本地凭证。
 func (m *Manager) Me(ctx context.Context, token string) (string, error) {
+	id, err := m.Profile(ctx, token)
+	return id.Subject, err
+}
+
+// Profile 读取当前账号的主体与可选展示名；令牌为空时读取本地凭证。
+func (m *Manager) Profile(ctx context.Context, token string) (Identity, error) {
 	if token == "" {
 		var err error
 		token, err = m.Token()
 		if err != nil {
-			return "", err
+			return Identity{}, err
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"authorization/me", nil)
 	if err != nil {
-		return "", err
+		return Identity{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := m.http.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("验证登录失败: %w", err)
+		return Identity{}, fmt.Errorf("验证登录失败: %w", err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 	switch resp.StatusCode {
 	case http.StatusOK:
 	case http.StatusUnauthorized:
-		return "", ErrNotFound
+		return Identity{}, ErrNotFound
 	default:
-		return "", fmt.Errorf("验证登录失败（HTTP %d）: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return Identity{}, fmt.Errorf("验证登录失败（HTTP %d）: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 	var view struct {
-		Subject string `json:"subject"`
+		Subject     string `json:"subject"`
+		DisplayName string `json:"display_name"`
 	}
 	if err := json.Unmarshal(raw, &view); err != nil || !validSubject(view.Subject) {
-		return "", errors.New("服务端返回了非法身份")
+		return Identity{}, errors.New("服务端返回了非法身份")
 	}
-	return view.Subject, nil
+	display := strings.TrimSpace(view.DisplayName)
+	if !validDisplayName(display) {
+		display = ""
+	}
+	return Identity{Subject: view.Subject, DisplayName: display}, nil
+}
+
+// Refresh 读取最新账号信息，并把展示名写回本地凭证；旧服务端缺少展示名时保留主体。
+func (m *Manager) Refresh(ctx context.Context) (Identity, error) {
+	id, err := m.Profile(ctx, "")
+	if err != nil {
+		return Identity{}, err
+	}
+	cred, err := m.Credential()
+	if err == nil && id.DisplayName != "" && cred.DisplayName != id.DisplayName {
+		cred.DisplayName = id.DisplayName
+		if raw, merr := json.Marshal(cred); merr == nil {
+			_ = m.store.Set(m.storeKey(), string(raw))
+		}
+	}
+	return id, nil
+}
+
+func validDisplayName(s string) bool {
+	if s == "" || len(s) > 512 {
+		return false
+	}
+	for _, r := range s {
+		if r < 32 || r == 127 {
+			return false
+		}
+	}
+	return true
 }
 
 func validSubject(s string) bool {
@@ -325,14 +371,14 @@ func (m *Manager) Login(ctx context.Context) (Credential, error) {
 	if err := json.Unmarshal(raw, &created); err != nil || !tokenPattern.MatchString(created.Token) || !validSubject(created.Subject) {
 		return Credential{}, errors.New("授权响应非法")
 	}
-	verified, err := m.Me(ctx, created.Token)
+	profile, err := m.Profile(ctx, created.Token)
 	if err != nil {
 		return Credential{}, errors.New("新密钥验证失败，未保存凭证")
 	}
-	if verified != created.Subject {
+	if profile.Subject != created.Subject {
 		return Credential{}, errors.New("服务端返回的身份不一致，未保存凭证")
 	}
-	cred := Credential{BaseURL: m.baseURL, Token: created.Token, Subject: created.Subject}
+	cred := Credential{BaseURL: m.baseURL, Token: created.Token, Subject: created.Subject, DisplayName: profile.DisplayName}
 	rawCred, _ := json.Marshal(cred)
 	if err := m.store.Set(m.storeKey(), string(rawCred)); err != nil {
 		return Credential{}, fmt.Errorf("保存凭证失败: %w", err)

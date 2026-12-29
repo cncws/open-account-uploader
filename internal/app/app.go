@@ -196,6 +196,9 @@ func newApp(opts Options) (*App, error) {
 	a.feed = updatefeed.New(updatefeed.Options{Repo: updateRepo, Mode: cfg.UpdateSource, Client: client})
 	a.scanner = watch.New(cfg.Rules)
 	a.initSignals()
+	if cred, cerr := a.authMgr.Credential(); cerr == nil {
+		a.authSubject.Set(accountLabel(cred.DisplayName, cred.Subject))
+	}
 	a.syncConfigSignals()
 	a.engine = pipeline.New(pipeline.Options{
 		Config:     cfg,
@@ -682,8 +685,9 @@ func (a *App) doLogin() {
 			a.authError.Set(err.Error())
 			return
 		}
-		a.authSubject.Set(cred.Subject)
-		a.status.Set("已登录：" + cred.Subject)
+		label := accountLabel(cred.DisplayName, cred.Subject)
+		a.authSubject.Set(label)
+		a.status.Set("已登录：" + label)
 	})
 }
 
@@ -694,16 +698,19 @@ func (a *App) checkLogin() {
 	a.mu.Unlock()
 	_ = base
 	go func() {
-		subj, err := mgr.Me(context.Background(), "")
+		id, err := mgr.Refresh(context.Background())
 		a.dispatch(func() {
 			if err != nil {
-				a.authSubject.Set("")
+				if errors.Is(err, auth.ErrNotFound) {
+					a.authSubject.Set("")
+				}
 				if !errors.Is(err, auth.ErrNotFound) {
 					a.authError.Set(err.Error())
 				}
 				return
 			}
-			a.authSubject.Set(subj)
+			a.authError.Set("")
+			a.authSubject.Set(accountLabel(id.DisplayName, id.Subject))
 		})
 	}()
 }
@@ -721,6 +728,13 @@ func (a *App) logout() {
 		a.authError.Set("")
 		a.status.Set("已退出登录")
 	})
+}
+
+func accountLabel(displayName, subject string) string {
+	if strings.TrimSpace(displayName) != "" {
+		return strings.TrimSpace(displayName)
+	}
+	return subject
 }
 
 func (a *App) retryRecord(id string) {

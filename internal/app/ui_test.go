@@ -123,6 +123,12 @@ func TestUIAccountAndUpdateSettingsPersist(t *testing.T) {
 	if !hasText(tt, "当前未登录") {
 		t.Fatalf("account page: %v", tt.Texts())
 	}
+	a.authSubject.Set("张三")
+	tt.Frame()
+	if !hasText(tt, "当前账号：张三") {
+		t.Fatalf("display name not shown: %v", tt.Texts())
+	}
+	a.authSubject.Set("")
 	a.baseURL.Set("https://cordis.example.test")
 	tt.Frame()
 	if err := tt.Click("保存地址"); err != nil {
@@ -221,6 +227,15 @@ func TestUIHistoryPagePermanent(t *testing.T) {
 	tt.Frame()
 	if !hasText(tt, "记录详情") || !hasText(tt, "关闭") {
 		t.Fatal("detail not opened")
+	}
+}
+
+func TestAccountLabelFallsBackToSubject(t *testing.T) {
+	if got := accountLabel("张三", "user:4"); got != "张三" {
+		t.Fatalf("label = %q", got)
+	}
+	if got := accountLabel("", "user:4"); got != "user:4" {
+		t.Fatalf("fallback label = %q", got)
 	}
 }
 

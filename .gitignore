@@ -4,3 +4,4 @@ dist/
 *.exe
 mygo-update.key
 mygo-update.pub
+.mygo/

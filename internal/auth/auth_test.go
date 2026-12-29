@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -49,6 +50,8 @@ func (m *memStore) Delete(key string) error {
 func TestLoginPKCEAndCredentialRoundTrip(t *testing.T) {
 	var gotVerifier, gotCode, gotRedirect string
 	var authorizeURL string
+	var displayName atomic.Value
+	displayName.Store("张伟")
 	token := "sk_" + strings.Repeat("a", 43)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -66,7 +69,7 @@ func TestLoginPKCEAndCredentialRoundTrip(t *testing.T) {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			_, _ = w.Write([]byte(`{"subject":"zhangwei"}`))
+			_, _ = w.Write([]byte(`{"subject":"zhangwei","display_name":"` + displayName.Load().(string) + `"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -105,7 +108,7 @@ func TestLoginPKCEAndCredentialRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cred.Subject != "zhangwei" || cred.Token != token {
+	if cred.Subject != "zhangwei" || cred.DisplayName != "张伟" || cred.Token != token {
 		t.Fatalf("cred = %+v", cred)
 	}
 	if gotCode != "code123" || gotVerifier == "" || gotRedirect == "" {
@@ -121,11 +124,50 @@ func TestLoginPKCEAndCredentialRoundTrip(t *testing.T) {
 	if subj, err := m.Me(context.Background(), ""); err != nil || subj != "zhangwei" {
 		t.Fatalf("me = %q, %v", subj, err)
 	}
+	if id, err := m.Profile(context.Background(), ""); err != nil || id.Subject != "zhangwei" || id.DisplayName != "张伟" {
+		t.Fatalf("profile = %+v, %v", id, err)
+	}
+	displayName.Store("李四")
+	if id, err := m.Refresh(context.Background()); err != nil || id.DisplayName != "李四" {
+		t.Fatalf("refresh = %+v, %v", id, err)
+	}
+	if saved, err := m.Credential(); err != nil || saved.DisplayName != "李四" {
+		t.Fatalf("saved credential = %+v, %v", saved, err)
+	}
 	if err := m.Logout(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := m.Token(); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("after logout err = %v", err)
+	}
+}
+
+func TestProfileFallsBackWhenDisplayNameAbsentOrInvalid(t *testing.T) {
+	token := "sk_" + strings.Repeat("b", 43)
+	var payload atomic.Value
+	payload.Store(`{"subject":"user:4"}`)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/authorization/me" || r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte(payload.Load().(string)))
+	}))
+	defer srv.Close()
+	m := New(srv.URL+"/", &memStore{}, srv.Client(), nil)
+	id, err := m.Profile(context.Background(), token)
+	if err != nil || id.Subject != "user:4" || id.DisplayName != "" {
+		t.Fatalf("missing display name: %+v, %v", id, err)
+	}
+	payload.Store(`{"subject":"user:4","display_name":"bad\nname"}`)
+	id, err = m.Profile(context.Background(), token)
+	if err != nil || id.Subject != "user:4" || id.DisplayName != "" {
+		t.Fatalf("invalid display name accepted: %+v, %v", id, err)
+	}
+	payload.Store(`{"subject":"user:4","display_name":"张三"}`)
+	id, err = m.Profile(context.Background(), token)
+	if err != nil || id.DisplayName != "张三" {
+		t.Fatalf("display name: %+v, %v", id, err)
 	}
 }
 
