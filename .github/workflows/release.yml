@@ -1,0 +1,80 @@
+# 推送 v* 标签（或手动运行）时，在 Windows runner 上运行测试、构建
+# windows/amd64 安装包与自动更新资产，并上传到该标签的草稿 Release。
+# 草稿需人工检查后发布：gh release edit v<版本> --repo cncws/open-account-uploader --draft=false --latest
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write # 创建/查看草稿 Release、上传资产、读取历史 Release
+
+jobs:
+  draft-release:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Determine tag from mygo.json
+        id: tag
+        run: |
+          tag="v$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' mygo.json | head -1)"
+          if [ -z "$tag" ] || [ "$tag" = "v" ]; then
+            echo "::error::missing version in mygo.json"
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if [ "$GITHUB_REF_NAME" != "$tag" ]; then
+              echo "::error::$GITHUB_REF_NAME does not match mygo.json version $tag"
+              exit 1
+            fi
+          elif [ -z "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+            git tag "$tag"
+            git push origin "refs/tags/$tag"
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            if [ -f CHANGELOG.md ]; then
+              awk -v v="${TAG#v}" '
+                /^## / { if (found) exit; found = index($0, "[" v "]") > 0; next }
+                found
+              ' CHANGELOG.md > notes.md
+            fi
+            if [ -s notes.md ]; then
+              notes=(--notes-file notes.md)
+            else
+              notes=(--generate-notes)
+            fi
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "$TAG" "${notes[@]}"
+          fi
+
+  build:
+    needs: draft-release
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.draft-release.outputs.tag }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test
+        run: go test ./...
+      - name: Build and upload Windows installer and update assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: go tool mygo build -platform windows/amd64 -upload

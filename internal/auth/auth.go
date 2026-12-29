@@ -1,0 +1,363 @@
+// Package auth 实现浏览器 + loopback PKCE 授权与个人 API key 存储。
+package auth
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var (
+	// ErrNotFound 表示本地没有保存的凭证。
+	ErrNotFound = errors.New("没有登录凭证")
+	// ErrDenied 表示用户在授权页取消了授权。
+	ErrDenied = errors.New("用户取消了授权")
+	// ErrTimeout 表示等待浏览器授权超时。
+	ErrTimeout = errors.New("等待浏览器授权超时")
+)
+
+var tokenPattern = regexp.MustCompile(`^sk_[A-Za-z0-9_-]{43}$`)
+
+// Store 保存凭证字符串；Windows 上由系统凭据管理器实现。
+type Store interface {
+	Get(key string) (string, error)
+	Set(key, value string) error
+	Delete(key string) error
+}
+
+// Credential 是保存的授权记录。
+type Credential struct {
+	BaseURL string `json:"base_url"`
+	Token   string `json:"token"`
+	Subject string `json:"subject"`
+}
+
+// Manager 管理某个服务器地址的授权。
+type Manager struct {
+	baseURL      string
+	store        Store
+	http         *http.Client
+	openBrowser  func(string) error
+	timeout      time.Duration
+	clientName   string
+	callbackOnly bool
+}
+
+// New 创建授权管理器。timeout 为等待浏览器授权的时间，0 表示 300 秒。
+func New(baseURL string, store Store, httpClient *http.Client, openBrowser func(string) error) *Manager {
+	if httpClient == nil {
+		httpClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	base := strings.TrimSpace(baseURL)
+	if base != "" && !strings.HasSuffix(base, "/") {
+		base += "/"
+	}
+	return &Manager{
+		baseURL:     base,
+		store:       store,
+		http:        httpClient,
+		openBrowser: openBrowser,
+		timeout:     300 * time.Second,
+		clientName:  "开户文件上传助手",
+	}
+}
+
+// SetTimeout 设置等待浏览器授权的时间。
+func (m *Manager) SetTimeout(d time.Duration) { m.timeout = d }
+
+// SetClientName 设置授权页显示的密钥名称。
+func (m *Manager) SetClientName(name string) { m.clientName = name }
+
+func (m *Manager) storeKey() string {
+	sum := sha256.Sum256([]byte(m.baseURL))
+	return "auth:" + hex.EncodeToString(sum[:8])
+}
+
+// Token 返回当前有效的令牌。
+func (m *Manager) Token() (string, error) {
+	cred, err := m.Credential()
+	if err != nil {
+		return "", err
+	}
+	return cred.Token, nil
+}
+
+// Credential 读取并校验本地凭证记录。
+func (m *Manager) Credential() (Credential, error) {
+	if m.store == nil {
+		return Credential{}, ErrNotFound
+	}
+	raw, err := m.store.Get(m.storeKey())
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return Credential{}, ErrNotFound
+		}
+		return Credential{}, fmt.Errorf("读取凭证失败: %w", err)
+	}
+	var cred Credential
+	if err := json.Unmarshal([]byte(raw), &cred); err != nil {
+		return Credential{}, errors.New("本地凭证损坏")
+	}
+	if cred.BaseURL != m.baseURL || !tokenPattern.MatchString(cred.Token) || cred.Subject == "" {
+		return Credential{}, ErrNotFound
+	}
+	return cred, nil
+}
+
+// Logout 删除本地凭证。
+func (m *Manager) Logout() error {
+	if m.store == nil {
+		return nil
+	}
+	err := m.store.Delete(m.storeKey())
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+// Me 用给定令牌验证授权主体；令牌为空时读取本地凭证。
+func (m *Manager) Me(ctx context.Context, token string) (string, error) {
+	if token == "" {
+		var err error
+		token, err = m.Token()
+		if err != nil {
+			return "", err
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"authorization/me", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := m.http.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("验证登录失败: %w", err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusUnauthorized:
+		return "", ErrNotFound
+	default:
+		return "", fmt.Errorf("验证登录失败（HTTP %d）: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var view struct {
+		Subject string `json:"subject"`
+	}
+	if err := json.Unmarshal(raw, &view); err != nil || !validSubject(view.Subject) {
+		return "", errors.New("服务端返回了非法身份")
+	}
+	return view.Subject, nil
+}
+
+func validSubject(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for _, r := range s {
+		if r < 32 || r == 127 {
+			return false
+		}
+	}
+	return true
+}
+
+// Login 执行浏览器 + loopback PKCE 授权，成功后保存凭证。
+func (m *Manager) Login(ctx context.Context) (Credential, error) {
+	if m.baseURL == "" {
+		return Credential{}, errors.New("请先填写服务器地址")
+	}
+	if err := checkBaseURL(m.baseURL); err != nil {
+		return Credential{}, err
+	}
+	if m.openBrowser == nil {
+		return Credential{}, errors.New("无法打开系统浏览器")
+	}
+	state, err := randomToken(32)
+	if err != nil {
+		return Credential{}, err
+	}
+	verifier, err := randomToken(32)
+	if err != nil {
+		return Credential{}, err
+	}
+	sum := sha256.Sum256([]byte(verifier))
+	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return Credential{}, fmt.Errorf("无法启动本地回调监听: %w", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	redirectURI := fmt.Sprintf("http://127.0.0.1:%d/callback", port)
+
+	type callbackResult struct {
+		code string
+		err  error
+	}
+	results := make(chan callbackResult, 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+		reply := func(status int, text string) {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(text))
+		}
+		if r.Method != http.MethodGet || r.URL.Path != "/callback" || len(r.URL.RawQuery) > 2048 || r.Host != fmt.Sprintf("127.0.0.1:%d", port) {
+			reply(http.StatusBadRequest, "回调非法")
+			return
+		}
+		q := r.URL.Query()
+		if len(q) < 2 || len(q) > 3 {
+			reply(http.StatusBadRequest, "回调参数非法")
+			return
+		}
+		for k := range q {
+			if k != "state" && k != "code" && k != "error" {
+				reply(http.StatusBadRequest, "回调参数非法")
+				return
+			}
+		}
+		if len(q["state"]) != 1 || subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(state)) != 1 {
+			reply(http.StatusBadRequest, "授权状态不匹配")
+			return
+		}
+		if len(q["error"]) > 0 {
+			if len(q["error"]) == 1 && q.Get("error") == "access_denied" && len(q["code"]) == 0 {
+				reply(http.StatusOK, "已取消授权，可以关闭此页。")
+				select {
+				case results <- callbackResult{err: ErrDenied}:
+				default:
+				}
+				return
+			}
+			reply(http.StatusBadRequest, "回调参数非法")
+			return
+		}
+		if len(q["code"]) != 1 || q.Get("code") == "" || len(q["error"]) > 0 {
+			reply(http.StatusBadRequest, "回调参数非法")
+			return
+		}
+		reply(http.StatusOK, "授权完成，可以关闭此页。")
+		select {
+		case results <- callbackResult{code: q.Get("code")}:
+		default:
+		}
+	})
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = srv.Serve(ln) }()
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+
+	q := url.Values{}
+	q.Set("redirect_uri", redirectURI)
+	q.Set("code_challenge", challenge)
+	q.Set("code_challenge_method", "S256")
+	q.Set("state", state)
+	q.Set("name", m.clientName)
+	authorizeURL := m.baseURL + "#/authorize?" + q.Encode()
+	if err := m.openBrowser(authorizeURL); err != nil {
+		return Credential{}, fmt.Errorf("无法打开系统浏览器: %w", err)
+	}
+
+	waitCtx := ctx
+	var cancel context.CancelFunc
+	if m.timeout > 0 {
+		waitCtx, cancel = context.WithTimeout(ctx, m.timeout)
+		defer cancel()
+	}
+	var cb callbackResult
+	select {
+	case cb = <-results:
+	case <-waitCtx.Done():
+		if errors.Is(waitCtx.Err(), context.DeadlineExceeded) {
+			return Credential{}, ErrTimeout
+		}
+		return Credential{}, waitCtx.Err()
+	}
+	if cb.err != nil {
+		return Credential{}, cb.err
+	}
+
+	body, _ := json.Marshal(map[string]string{
+		"code":          cb.code,
+		"code_verifier": verifier,
+		"redirect_uri":  redirectURI,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.baseURL+"authorization/token", strings.NewReader(string(body)))
+	if err != nil {
+		return Credential{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := m.http.Do(req)
+	if err != nil {
+		return Credential{}, errors.New("密钥兑换结果未确认；请到密钥管理页核对并撤销未取得的密钥后再重新授权")
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if resp.StatusCode != http.StatusOK {
+		return Credential{}, fmt.Errorf("授权码兑换被拒绝（HTTP %d）", resp.StatusCode)
+	}
+	var created struct {
+		Token   string `json:"token"`
+		Subject string `json:"subject"`
+	}
+	if err := json.Unmarshal(raw, &created); err != nil || !tokenPattern.MatchString(created.Token) || !validSubject(created.Subject) {
+		return Credential{}, errors.New("授权响应非法")
+	}
+	verified, err := m.Me(ctx, created.Token)
+	if err != nil {
+		return Credential{}, errors.New("新密钥验证失败，未保存凭证")
+	}
+	if verified != created.Subject {
+		return Credential{}, errors.New("服务端返回的身份不一致，未保存凭证")
+	}
+	cred := Credential{BaseURL: m.baseURL, Token: created.Token, Subject: created.Subject}
+	rawCred, _ := json.Marshal(cred)
+	if err := m.store.Set(m.storeKey(), string(rawCred)); err != nil {
+		return Credential{}, fmt.Errorf("保存凭证失败: %w", err)
+	}
+	return cred, nil
+}
+
+func checkBaseURL(base string) error {
+	u, err := url.Parse(base)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.RawQuery != "" || u.Fragment != "" {
+		return errors.New("服务器地址非法")
+	}
+	if u.Scheme == "http" {
+		host := u.Hostname()
+		if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+			return errors.New("非本机地址的明文 HTTP 会泄露个人密钥，请使用 HTTPS")
+		}
+	}
+	return nil
+}
+
+func randomToken(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
+}

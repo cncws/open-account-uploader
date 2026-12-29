@@ -1,0 +1,16 @@
+{
+  "name": "开户文件上传助手",
+  "slug": "open-account-uploader",
+  "identifier": "cn.eastmoney.open-account-uploader",
+  "version": "0.1.0",
+  "publisher": "Eastmoney",
+  "copyright": "© 2026 Eastmoney",
+  "main": ".",
+  "out": "build",
+  "updates": {
+    "publicKey": "jOMhGn/4eDY4A2W0TTnuHuZ6HgGjeq7sDknenIp4VN8=",
+    "github": "cncws/open-account-uploader",
+    "tagPrefix": "v",
+    "deltas": 3
+  }
+}

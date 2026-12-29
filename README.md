@@ -1,10 +1,76 @@
 # 开户文件上传助手
 
-Windows 桌面后台工具：监听本地文件夹，把符合条件的文件上传到指定项目；提供托盘常驻、上传历史、通知提示与自动更新。
+Windows 桌面后台工具：监听本地文件夹，把符合规则的文件上传到指定 Cordis 项目。
+使用 Go + MyGo 原生 UI，无 WebView；启动后常驻系统托盘，不在前台显示主窗口。
 
-本仓库同时承载源码与发布资产；Release 中的安装包与更新文件由 CI 使用 `go tool mygo build -upload` 生成并签名。
+## 功能
 
-- 安装后的客户端只接受用内置 Ed25519 公钥验签通过的更新。
-- 更新清单为 `update-<target>.json`（首版 `update-windows-amd64.json`）。
-- 请勿手动修改或删除历史 Release 资产：差量更新会依赖最近几个版本。
-- 更新签名私钥不存放在本仓库，仅保存在 CI secret 与维护者密码管理器中。
+- **监听规则**：配置多个监听文件夹，按文件扩展名、文件名关键字（任一/全部）匹配；可读取服务器项目列表并选择目标项目与目标子目录。
+- **上传流水线**：文件大小与修改时间稳定后复制到暂存区并计算 SHA-256；固定「标准」完整性校验（PDF、ZIP、DOCX/XLSX/PPTX），按 `目标子目录/文件名-<SHA256前12位>.<扩展名>` 内容寻址上传；上传成功后保留源文件。
+- **授权登录**：使用 Cordis 浏览器授权（PKCE + 本机回环），令牌保存在系统凭据管理器（Windows Credential Manager），不写入配置文件。
+- **上传历史**：永久保留，不提供清空/自动清理入口；支持状态筛选、搜索、详情与重试。
+- **通知与托盘**：上传成功按批量汇总（或每个文件/关闭）提示，失败与结果未知时提醒；点击通知打开上传历史；支持暂停/恢复监听、开机自启、单实例。
+- **自动更新**：GitHub Releases 托管，默认走 `https://gh-proxy.org/` 镜像并失败回退 GitHub 官方源，可在设置切换。Ed25519 签名校验，整包替换失败自动回滚。
+
+首版仅支持 Windows 10/11 x64（`windows/amd64`）。核心包不依赖 UI，后续可扩展其他平台。
+
+## 目录与数据
+
+- 配置文件：应用数据目录下的 `config.json`（规则、服务器地址、通知与更新偏好）。
+- 上传历史账本：`state/events.jsonl`（只追加、永不清理）。
+- 日志：`logs/app-YYYYMMDD.jsonl`。
+- 暂存：`staging/`（终态自动清理；结果未知时保留副本供重试）。
+- 源文件不会被移动或删除；上传目标为服务端项目中的新路径。
+
+## 开发与测试
+
+需要 Go（版本见 `go.mod`，含 `go tool mygo`）。
+
+```sh
+scripts/test.sh          # go test ./...
+go tool mygo dev         # 本地运行开发版
+```
+
+`internal/` 下的核心包均可在无桌面环境下测试：
+
+- `config`：配置、规则校验与内容寻址路径
+- `ledger`：追加式账本、活跃队列与永久历史
+- `validate`：暂存快照与 PDF/ZIP/OOXML 完整性校验
+- `upload`：`/fs/upload`、`/fs/upload/limits`、`/fs/projects` HTTP 客户端
+- `auth`：浏览器 PKCE 授权、令牌兑换与身份校验
+- `watch`：目录扫描、过滤与稳定判定
+- `pipeline`：暂存 → 校验 → 预检 → 上传 → 账本/重试
+- `updatefeed`：镜像优先、GitHub 官方回退的 `mygo.UpdateSource`
+- `app`：托盘、通知、设置界面、上传历史与生命周期（`ui.NewTester` 行为测试）
+
+## 构建与发布
+
+```sh
+# 本地构建 Windows x64 安装包与更新资产（不发布）
+MYGO_UPDATER_PRIVATE_KEY="$(cat /path/to/mygo-update.key)" \
+  go tool mygo build -platform windows/amd64
+
+# 或使用脚本（自动测试，并从 ~/.config/mygo/update-keys/mygo-update.key 读取私钥）
+scripts/build-windows.sh
+```
+
+发布由 GitHub Actions 完成（`.github/workflows/release.yml`）：
+
+1. 递增 `mygo.json` 的 `version` 并更新 `CHANGELOG.md` 对应段落，提交。
+2. 推送标签：`git tag v0.1.0 && git push origin v0.1.0`。
+3. CI 在 Windows runner 上运行测试并执行 `go tool mygo build -platform windows/amd64 -upload`，资产上传到该标签的草稿 Release（包含 `update-windows-amd64.json`、安装包、归档、差量与校验和）。
+4. 检查草稿后手动发布：`gh release edit v0.1.0 --repo cncws/open-account-uploader --draft=false --latest`。
+
+保留历史 Release 资产：差量更新依赖之前几个版本。更新清单最后上传，不要删除或覆盖已发布资产。
+
+### 更新签名私钥
+
+- `mygo.json` 的 `updates.publicKey` 是内置到客户端的公钥。
+- 对应私钥**不在本公开仓库中**：保存在仓库 Actions secret `MYGO_UPDATER_PRIVATE_KEY` 以及维护者密码管理器。丢失私钥会让已安装客户端无法继续升级；泄露私钥等同于可向已安装客户端推送任意代码。
+- 本地发布时通过环境变量 `MYGO_UPDATER_PRIVATE_KEY` 或 `~/.config/mygo/update-keys/mygo-update.key` 传入。
+- 本仓库为公开仓库，内置更新签名只校验更新包完整性/来源，不替代 Windows Authenticode 代码签名；首次运行安装包可能出现 SmartScreen 提示（更多信息 → 仍要运行）。
+
+### 通知与更新源说明
+
+- 默认更新地址：`https://gh-proxy.org/https://github.com/cncws/open-account-uploader/releases/latest/download/update-windows-amd64.json`，失败时回退 `https://github.com/cncws/open-account-uploader/releases/latest/download/update-windows-amd64.json`。
+- 镜像可用性不受本仓库保证；可在「关于与更新」中切换为仅 GitHub 官方源。

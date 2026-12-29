@@ -1,0 +1,177 @@
+package auth
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type memStore struct {
+	mu   sync.Mutex
+	data map[string]string
+}
+
+func (m *memStore) Get(key string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.data[key]
+	if !ok {
+		return "", ErrNotFound
+	}
+	return v, nil
+}
+func (m *memStore) Set(key, value string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.data == nil {
+		m.data = map[string]string{}
+	}
+	m.data[key] = value
+	return nil
+}
+func (m *memStore) Delete(key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.data[key]; !ok {
+		return ErrNotFound
+	}
+	delete(m.data, key)
+	return nil
+}
+
+func TestLoginPKCEAndCredentialRoundTrip(t *testing.T) {
+	var gotVerifier, gotCode, gotRedirect string
+	var authorizeURL string
+	token := "sk_" + strings.Repeat("a", 43)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/authorization/token":
+			var body struct {
+				Code         string `json:"code"`
+				CodeVerifier string `json:"code_verifier"`
+				RedirectURI  string `json:"redirect_uri"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotVerifier, gotCode, gotRedirect = body.CodeVerifier, body.Code, body.RedirectURI
+			_, _ = w.Write([]byte(`{"token":"` + token + `","subject":"zhangwei","key":{"id":"k1","name":"n","preview":"sk_x","status":"active","expires_at":null,"revoked_at":null,"created_at":"2026-01-01T00:00:00Z"}}`))
+		case "/authorization/me":
+			if r.Header.Get("Authorization") != "Bearer "+token {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_, _ = w.Write([]byte(`{"subject":"zhangwei"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	store := &memStore{}
+	open := func(raw string) error {
+		authorizeURL = raw
+		u, err := url.Parse(raw)
+		if err != nil {
+			return err
+		}
+		if u.Fragment == "" || !strings.HasPrefix(u.Fragment, "/authorize?") {
+			t.Errorf("authorize fragment = %q", u.Fragment)
+		}
+		q := u.Query()
+		_ = q
+		fragQ, _ := url.ParseQuery(strings.TrimPrefix(u.Fragment, "/authorize?"))
+		if fragQ.Get("code_challenge_method") != "S256" || len(fragQ.Get("code_challenge")) != 43 {
+			t.Errorf("pkce params = %v", fragQ)
+		}
+		state := fragQ.Get("state")
+		redirect := fragQ.Get("redirect_uri")
+		go func() {
+			resp, err := http.Get(redirect + "?code=code123&state=" + url.QueryEscape(state))
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+		return nil
+	}
+	m := New(srv.URL+"/", store, srv.Client(), open)
+	m.SetTimeout(5 * time.Second)
+	cred, err := m.Login(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cred.Subject != "zhangwei" || cred.Token != token {
+		t.Fatalf("cred = %+v", cred)
+	}
+	if gotCode != "code123" || gotVerifier == "" || gotRedirect == "" {
+		t.Fatalf("exchange body = %q %q %q", gotCode, gotVerifier, gotRedirect)
+	}
+	if !strings.Contains(authorizeURL, "#/authorize?") {
+		t.Fatalf("authorize url = %q", authorizeURL)
+	}
+	got, err := m.Token()
+	if err != nil || got != token {
+		t.Fatalf("token = %q, %v", got, err)
+	}
+	if subj, err := m.Me(context.Background(), ""); err != nil || subj != "zhangwei" {
+		t.Fatalf("me = %q, %v", subj, err)
+	}
+	if err := m.Logout(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Token(); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("after logout err = %v", err)
+	}
+}
+
+func TestLoginDeniedAndBadState(t *testing.T) {
+	store := &memStore{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	m := New(srv.URL+"/", store, srv.Client(), func(raw string) error {
+		u, _ := url.Parse(raw)
+		fragQ, _ := url.ParseQuery(strings.TrimPrefix(u.Fragment, "/authorize?"))
+		redirect := fragQ.Get("redirect_uri")
+		go func() {
+			resp, err := http.Get(redirect + "?error=access_denied&state=" + url.QueryEscape(fragQ.Get("state")))
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+		return nil
+	})
+	m.SetTimeout(3 * time.Second)
+	if _, err := m.Login(context.Background()); !errors.Is(err, ErrDenied) {
+		t.Fatalf("denied err = %v", err)
+	}
+
+	// 错误的 state 不得被接受，也不能完成登录。
+	m2 := New(srv.URL+"/", store, srv.Client(), func(raw string) error {
+		u, _ := url.Parse(raw)
+		fragQ, _ := url.ParseQuery(strings.TrimPrefix(u.Fragment, "/authorize?"))
+		redirect := fragQ.Get("redirect_uri")
+		go func() {
+			resp, _ := http.Get(redirect + "?code=abc&state=wrong")
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+		}()
+		return nil
+	})
+	m2.SetTimeout(300 * time.Millisecond)
+	if _, err := m2.Login(context.Background()); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("bad state err = %v", err)
+	}
+}
+
+func TestPlainHTTPNonLoopbackRejected(t *testing.T) {
+	m := New("http://example.com/", &memStore{}, nil, func(string) error { return nil })
+	if _, err := m.Login(context.Background()); err == nil || !strings.Contains(err.Error(), "HTTPS") {
+		t.Fatalf("plain http err = %v", err)
+	}
+}

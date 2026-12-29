@@ -1,0 +1,231 @@
+package app
+
+import (
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/cncws/open-account-uploader/internal/auth"
+	"github.com/cncws/open-account-uploader/internal/config"
+	"github.com/cncws/open-account-uploader/internal/ledger"
+)
+
+type memStore map[string]string
+
+func (m memStore) Get(k string) (string, error) {
+	v, ok := m[k]
+	if !ok {
+		return "", auth.ErrNotFound
+	}
+	return v, nil
+}
+func (m memStore) Set(k, v string) error { m[k] = v; return nil }
+func (m memStore) Delete(k string) error { delete(m, k); return nil }
+
+func newTestApp(t *testing.T) *App {
+	t.Helper()
+	a, err := newApp(Options{DataDir: t.TempDir(), Store: memStore{}, OpenBrowser: func(string) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func hasText(tt *ui.Tester, want string) bool {
+	for _, s := range tt.Texts() {
+		if strings.Contains(s, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestUIRuleCreateEditDelete(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.settingsView, 1000, 720)
+	defer tt.Close()
+
+	if !hasText(tt, "监听规则") || !hasText(tt, "还没有监听规则") {
+		t.Fatalf("empty rules page: %v", tt.Texts())
+	}
+	if err := tt.Click("新建规则"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !hasText(tt, "新建规则") {
+		t.Fatal("new rule editor not shown")
+	}
+	a.editDir.Set(filepath.Join(t.TempDir(), "收件箱"))
+	a.editExt.Set("pdf, .PDF, xlsx")
+	a.editKeywords.Set("开户，回单")
+	a.editMode.Set("all")
+	a.editWorkspace.Set("丙项目")
+	a.editPrefix.Set("材料收件箱/")
+	tt.Frame()
+	if err := tt.Click("保存规则"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	// 保存后用磁盘配置校验规范化与持久化
+	cfg, err := config.Load(a.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Rules) != 1 {
+		t.Fatalf("rules = %+v", cfg.Rules)
+	}
+	r := cfg.Rules[0]
+	if r.ID == "" || !r.Enabled || r.Workspace != "丙项目" || r.TargetPrefix != "材料收件箱" {
+		t.Fatalf("rule = %+v", r)
+	}
+	if strings.Join(r.IncludeExt, ",") != "pdf,xlsx" || strings.Join(r.Keywords.Terms, ",") != "开户,回单" || r.Keywords.Mode != "all" {
+		t.Fatalf("normalize = %+v", r)
+	}
+	if !hasText(tt, "规则已保存") {
+		t.Fatalf("status not shown: %v", tt.Texts())
+	}
+	// 删除需要二次确认
+	if err := tt.Click("删除规则"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !hasText(tt, "确认删除") {
+		t.Fatal("delete confirm not shown")
+	}
+	if err := tt.Click("确认删除"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	cfg, err = config.Load(a.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Rules) != 0 {
+		t.Fatalf("rules after delete = %+v", cfg.Rules)
+	}
+	if !hasText(tt, "还没有监听规则") {
+		t.Fatal("empty state not restored")
+	}
+}
+
+func TestUIAccountAndUpdateSettingsPersist(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.settingsView, 1000, 720)
+	defer tt.Close()
+
+	if err := tt.Click("服务器与账号"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !hasText(tt, "当前未登录") {
+		t.Fatalf("account page: %v", tt.Texts())
+	}
+	a.baseURL.Set("https://cordis.example.test/")
+	tt.Frame()
+	if err := tt.Click("保存地址"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	cfg, _ := config.Load(a.cfgPath)
+	if cfg.BaseURL != "https://cordis.example.test/" {
+		t.Fatalf("base url = %q", cfg.BaseURL)
+	}
+	// 修改通知与开机启动
+	a.notifySuccess.Set("each")
+	tt.Frame()
+	if err := tt.Click("开机自动启动"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	cfg, _ = config.Load(a.cfgPath)
+	if !cfg.StartAtLogin || cfg.Notify.Success != "each" {
+		t.Fatalf("account settings not saved: %+v", cfg)
+	}
+	// 关于页切换更新来源
+	if err := tt.Click("关于与更新"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !hasText(tt, "版本 0.1.0") || !hasText(tt, "镜像源") {
+		t.Fatalf("about page: %v", tt.Texts())
+	}
+	a.updateSource.Set(config.UpdateSourceGitHub)
+	tt.Frame()
+	// SelectNamed 变更不会自动触发 OnChange when set programmatically; call handler directly
+	a.saveUpdateSource()
+	tt.Frame()
+	cfg, _ = config.Load(a.cfgPath)
+	if cfg.UpdateSource != config.UpdateSourceGitHub {
+		t.Fatalf("update source = %q", cfg.UpdateSource)
+	}
+	if a.feed.Mode() != config.UpdateSourceGitHub {
+		t.Fatalf("feed mode = %q", a.feed.Mode())
+	}
+}
+
+func TestUIHistoryPagePermanent(t *testing.T) {
+	a := newTestApp(t)
+	for i, st := range []ledger.State{ledger.Uploaded, ledger.FailedAuth, ledger.Invalid} {
+		if _, err := a.ledger.Record(ledger.Record{
+			RuleName: "收件箱", SourcePath: "C:\\收件箱\\开户证明" + string(rune('A'+i)) + ".pdf",
+			Workspace: "丙项目", TargetPath: "材料收件箱/开户证明-abc.pdf",
+			State: st, Error: map[ledger.State]string{ledger.FailedAuth: "未授权"}[st],
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tt := ui.NewTester(a.settingsView, 1000, 720)
+	defer tt.Close()
+	if err := tt.Click("上传历史"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !hasText(tt, "历史 3 条") || !hasText(tt, "开户证明A.pdf") || !hasText(tt, "已上传") {
+		t.Fatalf("history page: %v", tt.Texts())
+	}
+	// 历史页不提供清理入口
+	for _, s := range tt.Texts() {
+		if strings.Contains(s, "清空") || strings.Contains(s, "清理历史") {
+			t.Fatalf("history page has clear action: %q", s)
+		}
+	}
+	if err := tt.Click("只看失败"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !hasText(tt, "校验未通过") || hasText(tt, "已上传") {
+		t.Fatalf("filter fail: %v", tt.Texts())
+	}
+	// 打开详情
+	if err := tt.Click("详情"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !hasText(tt, "记录详情") || !hasText(tt, "关闭") {
+		t.Fatal("detail not opened")
+	}
+}
+
+func TestPersistenceAcrossRestart(t *testing.T) {
+	dir := t.TempDir()
+	store := memStore{}
+	a, err := newApp(Options{DataDir: dir, Store: store, OpenBrowser: func(string) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok := a.updateConfig(func(c *config.Config) {
+		c.BaseURL = "https://cordis.example.test/"
+		c.Rules = []config.Rule{{ID: "r1", Enabled: true, WatchDir: filepath.Join(dir, "in"), IncludeExt: []string{"pdf"}, Keywords: config.Keywords{Mode: "any", Terms: []string{}}, Workspace: "丙项目", TargetPrefix: "收件箱/"}}
+	}); !ok {
+		t.Fatal("update config failed")
+	}
+	b, err := newApp(Options{DataDir: dir, Store: store, OpenBrowser: func(string) error { return nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.cfg.BaseURL != "https://cordis.example.test/" || len(b.cfg.Rules) != 1 || b.cfg.Rules[0].Workspace != "丙项目" {
+		t.Fatalf("reloaded = %+v", b.cfg)
+	}
+}
