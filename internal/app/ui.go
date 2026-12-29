@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -190,14 +191,21 @@ func card() ui.Element {
 	)
 }
 
-// button 与 primaryButton 统一按钮内边距：基线字体墨迹略偏下，视觉上移 1 DIP 并在主按钮补 1 DIP 边框，
-// 让主/次按钮同高且文字上下居中。
+// buttonPadding 校正不同平台字体墨迹在行框中的偏移；macOS 字形略偏下，需上移 1 DIP。
+func buttonPadding() s.Attr {
+	if runtime.GOOS == "darwin" {
+		return s.Padding(5, 14, 7, 14)
+	}
+	return s.Padding(6, 14, 6, 14)
+}
+
+// button 与 primaryButton 统一按钮高度（主按钮补 1 DIP 边框）并让文字上下居中。
 func button(label string) ui.Element {
-	return ui.Button(label).Style(s.Padding(5, 14, 7, 14))
+	return ui.Button(label).Style(buttonPadding())
 }
 
 func primaryButton(label string) ui.Element {
-	return ui.PrimaryButton(label).Style(s.Padding(5, 14, 7, 14), s.BorderWidth(1), s.BorderColor(s.Palette.Accent))
+	return ui.PrimaryButton(label).Style(buttonPadding(), s.BorderWidth(1), s.BorderColor(s.Palette.Accent))
 }
 
 func muted(text string) ui.Element {
