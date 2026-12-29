@@ -128,7 +128,6 @@ type App struct {
 	activeMemo       *ui.Memo[[]ledger.Record]
 	summaryMemo      *ui.Memo[ledger.Summary]
 	detailMemo       *ui.Memo[[]ledger.Record]
-	projects         *ui.Signal[[]string]
 }
 
 // Options 构造 App 的依赖；测试可替换存储、浏览器打开与 HTTP 客户端。

@@ -35,27 +35,20 @@ func writeTemp(t *testing.T, content string) (*os.File, int64) {
 	return f, int64(len(content))
 }
 
-func TestLimitsAndProjects(t *testing.T) {
+func TestLimits(t *testing.T) {
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer sk_test" {
 			t.Errorf("auth = %q", r.Header.Get("Authorization"))
 		}
-		switch r.URL.Path {
-		case "/open-account/fs/upload/limits":
-			_, _ = w.Write([]byte(`{"max_bytes":12345}`))
-		case "/open-account/fs/projects":
-			_, _ = w.Write([]byte(`[{"path":"丙项目"},{"path":"乙项目"}]`))
-		default:
+		if r.URL.Path != "/open-account/fs/upload/limits" {
 			http.NotFound(w, r)
+			return
 		}
+		_, _ = w.Write([]byte(`{"max_bytes":12345}`))
 	})
 	got, err := c.Limits(context.Background())
 	if err != nil || got != 12345 {
 		t.Fatalf("limits = %d, %v", got, err)
-	}
-	projects, err := c.Projects(context.Background())
-	if err != nil || strings.Join(projects, ",") != "丙项目,乙项目" {
-		t.Fatalf("projects = %v, %v", projects, err)
 	}
 }
 

@@ -115,46 +115,6 @@ func (c *Client) Limits(ctx context.Context) (int64, error) {
 	return view.MaxBytes, nil
 }
 
-// Projects 读取本人已登记项目路径（/fs/projects）。
-func (c *Client) Projects(ctx context.Context) ([]string, error) {
-	if c.token == "" {
-		return nil, ErrNoToken
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint("fs/projects"), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("读取项目列表失败: %w", err)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
-	if err != nil {
-		return nil, fmt.Errorf("读取项目列表响应失败: %w", err)
-	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		return nil, ErrUnauthorized
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("读取项目列表失败（HTTP %d）: %s", resp.StatusCode, snippet(raw))
-	}
-	var rows []struct {
-		Path string `json:"path"`
-	}
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		return nil, errors.New("项目列表响应非法")
-	}
-	out := make([]string, 0, len(rows))
-	for _, row := range rows {
-		if row.Path != "" {
-			out = append(out, row.Path)
-		}
-	}
-	return out, nil
-}
-
 // Upload 把 file 的 size 字节流式上传到 workspace 下的 path。
 // 不自动重试；网络中断或 5xx 返回 ClassUnknown，由调用方记录结果未知。
 func (c *Client) Upload(ctx context.Context, workspace, path string, file *os.File, size int64) (Result, error) {

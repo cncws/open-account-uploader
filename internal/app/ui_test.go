@@ -60,6 +60,9 @@ func TestUIRuleCreateEditDelete(t *testing.T) {
 	if !hasText(tt, "新建规则") {
 		t.Fatal("new rule editor not shown")
 	}
+	if hasText(tt, "读取项目列表") || hasText(tt, "从服务器项目列表选择") {
+		t.Fatalf("project list UI still shown: %v", tt.Texts())
+	}
 	a.editDir.Set(filepath.Join(t.TempDir(), "收件箱"))
 	a.editExt.Set("pdf, .PDF, xlsx")
 	a.editKeywords.Set("开户，回单")

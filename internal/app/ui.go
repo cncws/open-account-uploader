@@ -1,7 +1,6 @@
 package app
 
 import (
-	"context"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/cncws/open-account-uploader/internal/config"
 	"github.com/cncws/open-account-uploader/internal/ledger"
-	"github.com/cncws/open-account-uploader/internal/upload"
 )
 
 func (a *App) initSignals() {
@@ -57,7 +55,6 @@ func (a *App) initSignals() {
 		a.rev.Get()
 		return a.ledger.Summary()
 	})
-	a.projects = ui.NewSignalFunc([]string(nil), func(x, y []string) bool { return false })
 	a.detailMemo = ui.NewMemoFunc(func() []ledger.Record {
 		a.rev.Get()
 		id := a.histSelected.Get()
@@ -303,18 +300,10 @@ func (a *App) ruleEditor() {
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
 				a.field("目标项目", func() {
-					ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
-						ui.TextInput(a.editWorkspace).Placeholder("项目名称").Style(s.Grow(1))
-						button("读取项目列表").OnClick(func() { go a.fetchProjects() })
-					})
+					ui.TextInput(a.editWorkspace).Placeholder("项目名称").Style(s.Width(s.Fill))
 				})
 				a.field("目标子目录（可留空）", func() {
 					ui.TextInput(a.editPrefix).Placeholder("例如 材料收件箱/").Style(s.Width(s.Fill))
-				})
-			})
-			ui.Show(func() bool { return len(a.projects.Get()) > 0 }, func() {
-				a.field("从服务器项目列表选择", func() {
-					ui.Select(a.editWorkspace, a.projects).Style(s.Width(320))
 				})
 			})
 			ui.Column().Style(s.Padding(10), s.Radius(8), s.Background(s.Palette.Background), s.Gap(4), s.Width(s.Fill)).Children(func() {
@@ -403,30 +392,6 @@ func splitList(raw string) []string {
 		}
 	}
 	return out
-}
-
-func (a *App) fetchProjects() {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	a.mu.Lock()
-	base := a.cfg.BaseURL
-	a.mu.Unlock()
-	tok, err := a.token()
-	if err != nil {
-		a.dispatch(func() { a.status.Set("读取项目列表失败: 尚未登录") })
-		return
-	}
-	client, err := upload.New(base, tok, a.http)
-	if err != nil {
-		a.dispatch(func() { a.status.Set("读取项目列表失败: " + err.Error()) })
-		return
-	}
-	projects, err := client.Projects(ctx)
-	if err != nil {
-		a.dispatch(func() { a.status.Set("读取项目列表失败: " + err.Error()) })
-		return
-	}
-	a.dispatch(func() { a.projects.Set(projects) })
 }
 
 func (a *App) pickFolder() {
