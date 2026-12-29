@@ -67,8 +67,7 @@ func TestUIRuleCreateEditDelete(t *testing.T) {
 	a.editExt.Set("pdf, .PDF, xlsx")
 	a.editKeywords.Set("开户，回单")
 	a.editMode.Set("all")
-	a.editWorkspace.Set("丙项目")
-	a.editPrefix.Set("材料收件箱/")
+	a.editTargetDir.Set("丙项目/材料收件箱")
 	tt.Frame()
 	if !hasText(tt, "丙项目/材料收件箱/文件名-内容摘要.pdf") {
 		t.Fatalf("target preview spacing: %v", tt.Texts())
@@ -86,7 +85,7 @@ func TestUIRuleCreateEditDelete(t *testing.T) {
 		t.Fatalf("rules = %+v", cfg.Rules)
 	}
 	r := cfg.Rules[0]
-	if r.ID == "" || !r.Enabled || r.Workspace != "丙项目" || r.TargetPrefix != "材料收件箱" {
+	if r.ID == "" || !r.Enabled || r.TargetDir != "丙项目/材料收件箱" {
 		t.Fatalf("rule = %+v", r)
 	}
 	if strings.Join(r.IncludeExt, ",") != "pdf,xlsx" || strings.Join(r.Keywords.Terms, ",") != "开户,回单" || r.Keywords.Mode != "all" {
@@ -200,7 +199,7 @@ func TestUIHistoryPagePermanent(t *testing.T) {
 	for i, st := range []ledger.State{ledger.Uploaded, ledger.FailedAuth, ledger.Invalid} {
 		if _, err := a.ledger.Record(ledger.Record{
 			RuleName: "收件箱", SourcePath: "C:\\收件箱\\开户证明" + string(rune('A'+i)) + ".pdf",
-			Workspace: "丙项目", TargetPath: "材料收件箱/开户证明-abc.pdf",
+			Workspace: "丙项目/材料收件箱", TargetPath: "开户证明-abc.pdf",
 			State: st, Error: map[ledger.State]string{ledger.FailedAuth: "未授权"}[st],
 		}); err != nil {
 			t.Fatal(err)
@@ -320,7 +319,7 @@ func TestPersistenceAcrossRestart(t *testing.T) {
 	}
 	if ok := a.updateConfig(func(c *config.Config) {
 		c.BaseURL = "https://cordis.example.test/"
-		c.Rules = []config.Rule{{ID: "r1", Enabled: true, WatchDir: filepath.Join(dir, "in"), IncludeExt: []string{"pdf"}, Keywords: config.Keywords{Mode: "any", Terms: []string{}}, Workspace: "丙项目", TargetPrefix: "收件箱/"}}
+		c.Rules = []config.Rule{{ID: "r1", Enabled: true, WatchDir: filepath.Join(dir, "in"), IncludeExt: []string{"pdf"}, Keywords: config.Keywords{Mode: "any", Terms: []string{}}, TargetDir: "丙项目/收件箱"}}
 	}); !ok {
 		t.Fatal("update config failed")
 	}
@@ -328,7 +327,7 @@ func TestPersistenceAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.cfg.BaseURL != "https://cordis.example.test" || len(b.cfg.Rules) != 1 || b.cfg.Rules[0].Workspace != "丙项目" {
+	if b.cfg.BaseURL != "https://cordis.example.test" || len(b.cfg.Rules) != 1 || b.cfg.Rules[0].TargetDir != "丙项目/收件箱" {
 		t.Fatalf("reloaded = %+v", b.cfg)
 	}
 }

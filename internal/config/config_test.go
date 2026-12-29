@@ -24,8 +24,7 @@ func TestLoadDefaultAndSaveRoundTrip(t *testing.T) {
 		IncludeExt:   []string{".PDF", "zip", "pdf"},
 		Keywords:     Keywords{Mode: "ALL", Terms: []string{"开户", " ", "合同", "开户"}},
 		ExcludeGlobs: []string{"*.tmp"},
-		Workspace:    "丙项目",
-		TargetPrefix: `材料收件箱\`,
+		TargetDir:    `材料收件箱\子目录\`,
 	}}
 	if err := Save(path, cfg); err != nil {
 		t.Fatal(err)
@@ -41,8 +40,8 @@ func TestLoadDefaultAndSaveRoundTrip(t *testing.T) {
 	if strings.Join(r.IncludeExt, ",") != "pdf,zip" {
 		t.Fatalf("exts = %v", r.IncludeExt)
 	}
-	if r.TargetPrefix != "材料收件箱" {
-		t.Fatalf("prefix = %q", r.TargetPrefix)
+	if r.TargetDir != "材料收件箱/子目录" {
+		t.Fatalf("target dir = %q", r.TargetDir)
 	}
 	raw, _ := os.ReadFile(path)
 	if !strings.HasSuffix(string(raw), "\n") || !strings.Contains(string(raw), "  \"") {
@@ -52,18 +51,21 @@ func TestLoadDefaultAndSaveRoundTrip(t *testing.T) {
 
 func TestValidateRejectsBadRules(t *testing.T) {
 	cfg := Default()
-	cfg.Rules = []Rule{{ID: "a", Enabled: true, WatchDir: `D:\a`, Workspace: "p", TargetPrefix: "a/../b", Keywords: Keywords{Mode: "any"}}}
+	cfg.Rules = []Rule{{ID: "a", Enabled: true, WatchDir: `D:\a`, TargetDir: "a/../b", Keywords: Keywords{Mode: "any"}}}
 	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "..") {
 		t.Fatalf("err = %v", err)
 	}
-	cfg.Rules[0].TargetPrefix = "a\\b"
+	cfg.Rules[0].TargetDir = "a\\b"
 	if err := cfg.Validate(); err == nil {
-		t.Fatal("backslash prefix accepted")
+		t.Fatal("backslash target dir accepted")
 	}
-	cfg.Rules[0].TargetPrefix = ""
-	cfg.Rules[0].Workspace = ""
+	cfg.Rules[0].TargetDir = ""
 	if err := cfg.Validate(); err == nil {
-		t.Fatal("empty workspace accepted")
+		t.Fatal("empty target dir accepted")
+	}
+	cfg.Rules[0].TargetDir = "a//b"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("empty segment accepted")
 	}
 	cfg = Default()
 	cfg.UpdateSource = "other"
@@ -91,17 +93,33 @@ func TestBaseURLNormalizesAndDefaults(t *testing.T) {
 	}
 }
 
-func TestTargetPathContentAddressed(t *testing.T) {
-	got := TargetPath("/材料收件箱/", "开户证明.PDF", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
-	if got != "材料收件箱/开户证明-9f86d081884c.PDF" {
+func TestTargetNameContentAddressed(t *testing.T) {
+	got := TargetName("开户证明.PDF", "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")
+	if got != "开户证明-9f86d081884c.PDF" {
 		t.Fatalf("got %q", got)
 	}
-	got = TargetPath("", "archive.tar.gz", "abcdef0123456789")
+	got = TargetName("archive.tar.gz", "abcdef0123456789")
 	if got != "archive.tar-abcdef012345.gz" {
 		t.Fatalf("got %q", got)
 	}
-	got = TargetPath("a", "noext", "1234567890ab")
-	if got != "a/noext-1234567890ab" {
+	got = TargetName("noext", "1234567890ab")
+	if got != "noext-1234567890ab" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestLegacyRuleMigratesToTargetDir(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	legacy := `{"version":1,"base_url":"http://example.test","rules":[{"id":"r1","enabled":true,"watch_dir":"/tmp/in","include_ext":["pdf"],"keywords":{"mode":"any","terms":[]},"workspace":"丙项目","target_prefix":"材料收件箱/"}],"notify":{"success":"summary","failure":true},"start_at_login":false,"update_source":"mirror"}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Rules) != 1 || cfg.Rules[0].TargetDir != "丙项目/材料收件箱" {
+		t.Fatalf("migrated rule = %+v", cfg.Rules)
 	}
 }

@@ -24,8 +24,7 @@ func (a *App) initSignals() {
 	a.editExt = ui.NewSignal("xlsx,xls,docx,doc,pdf")
 	a.editKeywords = ui.NewSignal("")
 	a.editMode = ui.NewSignal("any")
-	a.editWorkspace = ui.NewSignal("")
-	a.editPrefix = ui.NewSignal("")
+	a.editTargetDir = ui.NewSignal("")
 	a.showDelete = ui.NewSignal(false)
 	a.rev = ui.NewSignal(0)
 	a.status = ui.NewSignal("正在监听")
@@ -114,8 +113,7 @@ func (a *App) fillEditor(r config.Rule) {
 		mode = "any"
 	}
 	a.editMode.Set(mode)
-	a.editWorkspace.Set(r.Workspace)
-	a.editPrefix.Set(r.TargetPrefix)
+	a.editTargetDir.Set(r.TargetDir)
 }
 
 func (a *App) selectRule(r config.Rule) {
@@ -130,8 +128,7 @@ func (a *App) newRuleDraft() {
 	a.editExt.Set("xlsx,xls,docx,doc,pdf")
 	a.editKeywords.Set("")
 	a.editMode.Set("any")
-	a.editWorkspace.Set("")
-	a.editPrefix.Set("")
+	a.editTargetDir.Set("")
 	a.showDelete.Set(false)
 }
 
@@ -258,7 +255,7 @@ func (a *App) ruleRow(r config.Rule) {
 			ui.Switch(on, "").OnChange(func() { a.setRuleEnabled(r.ID, on.Get()) })
 		})
 		ui.Text(r.WatchDir).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
-		ui.Text(r.Workspace+" · "+strings.TrimPrefix(r.TargetPrefix, "/")).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+		ui.Text(r.TargetDir).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 	})
 }
 
@@ -298,13 +295,8 @@ func (a *App) ruleEditor() {
 					return "包含任一关键字"
 				}).Style(s.Width(220))
 			})
-			ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
-				a.field("目标项目", func() {
-					ui.TextInput(a.editWorkspace).Placeholder("项目名称").Style(s.Width(s.Fill))
-				})
-				a.field("目标子目录（可留空）", func() {
-					ui.TextInput(a.editPrefix).Placeholder("例如 材料收件箱/").Style(s.Width(s.Fill))
-				})
+			a.field("目标目录", func() {
+				ui.TextInput(a.editTargetDir).Placeholder("例如 1844/test（相对个人目录的路径）").Style(s.Width(s.Fill))
 			})
 			ui.Column().Style(s.Padding(10), s.Radius(8), s.Background(s.Palette.Background), s.Gap(4), s.Width(s.Fill)).Children(func() {
 				ui.Text("目标路径预览").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
@@ -345,16 +337,11 @@ func (a *App) field(label string, input func()) {
 }
 
 func (a *App) targetPreview() string {
-	workspace := strings.TrimSpace(a.editWorkspace.Get())
-	if workspace == "" {
-		workspace = "（目标项目）"
+	dir := strings.Trim(strings.TrimSpace(a.editTargetDir.Get()), "/")
+	if dir == "" {
+		dir = "（目标目录）"
 	}
-	prefix := strings.Trim(a.editPrefix.Get(), "/")
-	if prefix != "" {
-		prefix += "/"
-	}
-	ext := firstExt(a.editExt.Get())
-	return workspace + "/" + prefix + "文件名-内容摘要" + ext
+	return dir + "/文件名-内容摘要" + firstExt(a.editExt.Get())
 }
 
 func firstExt(raw string) string {
@@ -418,13 +405,12 @@ func (a *App) setRuleEnabled(id string, on bool) {
 func (a *App) saveRule() {
 	selected := a.selected.Get()
 	r := config.Rule{
-		ID:           selected,
-		Enabled:      true,
-		WatchDir:     strings.TrimSpace(a.editDir.Get()),
-		IncludeExt:   splitList(a.editExt.Get()),
-		Keywords:     config.Keywords{Mode: a.editMode.Get(), Terms: splitList(a.editKeywords.Get())},
-		Workspace:    strings.TrimSpace(a.editWorkspace.Get()),
-		TargetPrefix: strings.TrimSpace(a.editPrefix.Get()),
+		ID:         selected,
+		Enabled:    true,
+		WatchDir:   strings.TrimSpace(a.editDir.Get()),
+		IncludeExt: splitList(a.editExt.Get()),
+		Keywords:   config.Keywords{Mode: a.editMode.Get(), Terms: splitList(a.editKeywords.Get())},
+		TargetDir:  strings.TrimSpace(a.editTargetDir.Get()),
 	}
 	if r.ID == ruleNewID || r.ID == "" {
 		r.ID = config.NewRuleID()
@@ -440,10 +426,6 @@ func (a *App) saveRule() {
 	r.Keywords.Mode = strings.ToLower(strings.TrimSpace(r.Keywords.Mode))
 	if r.Keywords.Mode == "" {
 		r.Keywords.Mode = "any"
-	}
-	r.TargetPrefix = strings.Trim(r.TargetPrefix, "/")
-	if r.TargetPrefix != "" {
-		r.TargetPrefix += "/"
 	}
 	if err := r.Validate(); err != nil {
 		a.status.Set("保存失败: " + err.Error())
@@ -655,10 +637,7 @@ func (a *App) historyRow(r ledger.Record, active bool) {
 				name = "(未知文件)"
 			}
 			ui.Text(name).Style(s.FontSize(13), s.FontWeight(s.Medium))
-			line := r.Workspace
-			if r.TargetPath != "" {
-				line += " / " + r.TargetPath
-			}
+			line := targetLocation(r.Workspace, r.TargetPath)
 			if r.Error != "" {
 				line += " · " + r.Error
 			}
@@ -697,10 +676,10 @@ func (a *App) historyDetail(rec ledger.Record) {
 		})
 		a.kv("源文件", rec.SourcePath)
 		if rec.Workspace != "" {
-			a.kv("目标项目", rec.Workspace)
+			a.kv("目标目录", rec.Workspace)
 		}
 		if rec.TargetPath != "" {
-			a.kv("目标路径", rec.TargetPath)
+			a.kv("目标文件", rec.TargetPath)
 		}
 		if rec.SHA256 != "" {
 			a.kv("内容摘要", rec.SHA256)
@@ -720,7 +699,9 @@ func (a *App) historyDetail(rec ledger.Record) {
 		}
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Show(func() bool { return rec.TargetPath != "" }, func() {
-				button("复制目标路径").OnClick(func() { ui.Current().Clipboard().SetText(rec.TargetPath) })
+				button("复制目标路径").OnClick(func() {
+					ui.Current().Clipboard().SetText(targetLocation(rec.Workspace, rec.TargetPath))
+				})
 			})
 			ui.Show(func() bool { return rec.State != ledger.Uploaded && rec.State != ledger.Exists }, func() {
 				button("重试处理").OnClick(func() { go a.retryRecord(rec.ID) })

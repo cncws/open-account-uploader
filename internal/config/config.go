@@ -32,7 +32,7 @@ type Keywords struct {
 	Terms []string `json:"terms"`
 }
 
-// Rule 是一条监听规则：监听目录到项目目标位置的映射。
+// Rule 是一条监听规则：监听目录到目标目录的映射。
 type Rule struct {
 	ID           string   `json:"id"`
 	Enabled      bool     `json:"enabled"`
@@ -40,8 +40,33 @@ type Rule struct {
 	IncludeExt   []string `json:"include_ext"`
 	Keywords     Keywords `json:"keywords"`
 	ExcludeGlobs []string `json:"exclude_globs"`
-	Workspace    string   `json:"workspace"`
-	TargetPrefix string   `json:"target_prefix"`
+	TargetDir    string   `json:"target_dir"`
+}
+
+// UnmarshalJSON 兼容旧配置的 workspace + target_prefix，并合并为目标目录。
+func (r *Rule) UnmarshalJSON(data []byte) error {
+	type ruleAlias Rule
+	aux := struct {
+		*ruleAlias
+		Workspace    string `json:"workspace"`
+		TargetPrefix string `json:"target_prefix"`
+	}{ruleAlias: (*ruleAlias)(r)}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if strings.TrimSpace(r.TargetDir) == "" {
+		ws := strings.TrimSpace(aux.Workspace)
+		prefix := strings.Trim(aux.TargetPrefix, "/")
+		switch {
+		case ws != "" && prefix != "":
+			r.TargetDir = ws + "/" + prefix
+		case ws != "":
+			r.TargetDir = ws
+		case prefix != "":
+			r.TargetDir = prefix
+		}
+	}
+	return nil
 }
 
 // Notify 是本机通知偏好。
@@ -152,8 +177,7 @@ func (c *Config) Normalize() {
 	for i := range c.Rules {
 		r := &c.Rules[i]
 		r.WatchDir = strings.TrimSpace(r.WatchDir)
-		r.Workspace = strings.TrimSpace(r.Workspace)
-		r.TargetPrefix = normalizePrefix(r.TargetPrefix)
+		r.TargetDir = normalizeDir(r.TargetDir)
 		r.IncludeExt = normalizeExts(r.IncludeExt)
 		r.ExcludeGlobs = normalizeStrings(r.ExcludeGlobs)
 		r.Keywords.Mode = strings.ToLower(strings.TrimSpace(r.Keywords.Mode))
@@ -173,7 +197,7 @@ func (c *Config) Normalize() {
 	}
 }
 
-func normalizePrefix(v string) string {
+func normalizeDir(v string) string {
 	v = strings.TrimSpace(strings.ReplaceAll(v, "\\", "/"))
 	v = strings.Trim(v, "/")
 	if v == "" {
@@ -270,10 +294,7 @@ func (r Rule) Validate() error {
 	if strings.TrimSpace(r.WatchDir) == "" {
 		return errors.New("监听文件夹不能为空")
 	}
-	if strings.TrimSpace(r.Workspace) == "" {
-		return errors.New("目标项目不能为空")
-	}
-	if err := validatePrefix(r.TargetPrefix); err != nil {
+	if err := validateTargetDir(r.TargetDir); err != nil {
 		return err
 	}
 	if r.Keywords.Mode != "any" && r.Keywords.Mode != "all" {
@@ -282,16 +303,20 @@ func (r Rule) Validate() error {
 	return nil
 }
 
-func validatePrefix(prefix string) error {
-	if strings.Contains(prefix, "\\") {
-		return errors.New("目标子目录须使用 / 分隔")
+func validateTargetDir(dir string) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return errors.New("目标目录不能为空")
 	}
-	if strings.HasPrefix(prefix, "/") {
-		return errors.New("目标子目录不能以 / 开头")
+	if strings.Contains(dir, "\\") {
+		return errors.New("目标目录须使用 / 分隔")
 	}
-	for _, part := range strings.Split(prefix, "/") {
-		if part == ".." || part == "." {
-			return errors.New("目标子目录不能包含 . 或 ..")
+	if strings.HasPrefix(dir, "/") {
+		return errors.New("目标目录不能以 / 开头")
+	}
+	for _, part := range strings.Split(dir, "/") {
+		if part == "" || part == "." || part == ".." {
+			return errors.New("目标目录不能包含空段、. 或 ..")
 		}
 	}
 	return nil
@@ -314,9 +339,8 @@ func (c Config) FindRule(id string) int {
 	return -1
 }
 
-// TargetPath 按内容寻址生成项目内相对目标路径。
-func TargetPath(prefix, baseName, sha256Hex string) string {
-	prefix = strings.Trim(prefix, "/")
+// TargetName 按内容寻址生成上传文件名。
+func TargetName(baseName, sha256Hex string) string {
 	stem := baseName
 	ext := ""
 	if i := strings.LastIndex(baseName, "."); i > 0 {
@@ -326,11 +350,10 @@ func TargetPath(prefix, baseName, sha256Hex string) string {
 	if len(short) > 12 {
 		short = short[:12]
 	}
-	name := stem + "-" + short + ext
-	if prefix == "" {
-		return name
+	if short == "" {
+		return baseName
 	}
-	return prefix + "/" + name
+	return stem + "-" + short + ext
 }
 
 // Now 供测试替换时钟。

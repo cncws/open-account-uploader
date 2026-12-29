@@ -105,8 +105,7 @@ type App struct {
 	editExt          *ui.Signal[string]
 	editKeywords     *ui.Signal[string]
 	editMode         *ui.Signal[string]
-	editWorkspace    *ui.Signal[string]
-	editPrefix       *ui.Signal[string]
+	editTargetDir    *ui.Signal[string]
 	showDelete       *ui.Signal[bool]
 	rev              *ui.Signal[int]
 	status           *ui.Signal[string]
@@ -469,7 +468,7 @@ func (a *App) worker() {
 // onPipelineEvent 负责通知与日志。
 func (a *App) onPipelineEvent(kind string, rec ledger.Record) {
 	a.appendLog("info", "upload_"+kind, map[string]any{
-		"rule": rec.RuleName, "source": rec.SourcePath, "target": rec.TargetPath, "state": rec.State, "error": rec.Error,
+		"rule": rec.RuleName, "source": rec.SourcePath, "target": targetLocation(rec.Workspace, rec.TargetPath), "state": rec.State, "error": rec.Error,
 	})
 	if !a.notificationsEnabled {
 		return
@@ -530,7 +529,7 @@ func (a *App) queueSuccess(rec ledger.Record) {
 		showNotification(mygo.NotificationOptions{
 			ID:    "upload-success",
 			Title: "上传完成",
-			Body:  filepath.Base(rec.SourcePath) + " → " + rec.Workspace + "/" + rec.TargetPath,
+			Body:  filepath.Base(rec.SourcePath) + " → " + targetLocation(rec.Workspace, rec.TargetPath),
 			Level: mygo.NotificationPassive,
 		})
 		return
@@ -562,7 +561,7 @@ func (a *App) flushSuccess() {
 	showNotification(mygo.NotificationOptions{
 		ID:    "upload-success",
 		Title: title,
-		Body:  last.RuleName + " → " + last.Workspace + "/" + filepath.Dir(last.TargetPath),
+		Body:  last.RuleName + " → " + targetLocation(last.Workspace, last.TargetPath),
 		Level: mygo.NotificationPassive,
 	})
 }
@@ -727,6 +726,18 @@ func (a *App) logout() {
 		a.authError.Set("")
 		a.status.Set("已退出登录")
 	})
+}
+
+func targetLocation(dir, name string) string {
+	dir = strings.Trim(dir, "/")
+	switch {
+	case dir == "":
+		return name
+	case name == "":
+		return dir
+	default:
+		return dir + "/" + name
+	}
 }
 
 func accountLabel(displayName, subject string) string {

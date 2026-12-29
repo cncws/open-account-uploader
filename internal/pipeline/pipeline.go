@@ -115,7 +115,7 @@ func (e *Engine) Process(ctx context.Context, c watch.Candidate) (ledger.Record,
 		SourcePath: c.SourcePath,
 		Size:       staged.Size,
 		SHA256:     staged.SHA256,
-		Workspace:  rule.Workspace,
+		Workspace:  rule.TargetDir,
 		State:      ledger.Staged,
 		StagedPath: staged.Path,
 	}
@@ -151,8 +151,7 @@ func (e *Engine) Process(ctx context.Context, c watch.Candidate) (ledger.Record,
 		return rec, err
 	}
 
-	targetPath := config.TargetPath(rule.TargetPrefix, staged.Name, staged.SHA256)
-	rec.TargetPath = targetPath
+	rec.TargetPath = config.TargetName(staged.Name, staged.SHA256)
 
 	tok, err := e.token()
 	if err != nil {

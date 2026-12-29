@@ -54,8 +54,8 @@ type Record struct {
 	SourcePath  string    `json:"source_path,omitempty"`
 	Size        int64     `json:"size,omitempty"`
 	SHA256      string    `json:"sha256,omitempty"`
-	Workspace   string    `json:"workspace,omitempty"`
-	TargetPath  string    `json:"target_path,omitempty"`
+	Workspace   string    `json:"workspace,omitempty"`   // 目标目录（home 相对路径）
+	TargetPath  string    `json:"target_path,omitempty"` // 目标文件名（内容寻址）
 	State       State     `json:"state"`
 	Attempts    int       `json:"attempts,omitempty"`
 	Error       string    `json:"error,omitempty"`

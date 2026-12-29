@@ -91,7 +91,7 @@ func setup(t *testing.T, f *fakeServer) (*Engine, config.Rule, string, *httptest
 	rule := config.Rule{
 		ID: "r1", Enabled: true, WatchDir: watchDir,
 		IncludeExt: []string{"pdf"}, Keywords: config.Keywords{Mode: "any", Terms: []string{}},
-		Workspace: "丙项目", TargetPrefix: "材料收件箱/",
+		TargetDir: "丙项目/材料收件箱",
 	}
 	cfg := config.Default()
 	cfg.BaseURL = srv.URL + "/"
@@ -124,8 +124,8 @@ func TestProcessUploadSuccess(t *testing.T) {
 	if rec.State != ledger.Uploaded {
 		t.Fatalf("state = %s err=%s", rec.State, rec.Error)
 	}
-	if !strings.HasPrefix(rec.TargetPath, "材料收件箱/开户证明-") || !strings.HasSuffix(rec.TargetPath, ".pdf") {
-		t.Fatalf("target = %q", rec.TargetPath)
+	if rec.Workspace != "丙项目/材料收件箱" || !strings.HasPrefix(rec.TargetPath, "开户证明-") || !strings.HasSuffix(rec.TargetPath, ".pdf") || strings.Contains(rec.TargetPath, "/") {
+		t.Fatalf("target = %q / %q", rec.Workspace, rec.TargetPath)
 	}
 	if f.uploads != 1 || !strings.Contains(f.lastQuery, "workspace=") || !strings.Contains(f.lastQuery, "path=") {
 		t.Fatalf("uploads=%d query=%q", f.uploads, f.lastQuery)
