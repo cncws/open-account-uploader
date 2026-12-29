@@ -22,6 +22,7 @@ Windows 桌面后台工具：监听本地文件夹，把符合规则的文件上
 - 上传历史账本：`state/events.jsonl`（只追加、永不清理）。
 - 日志：`logs/app-YYYYMMDD.jsonl`。
 - 暂存：`staging/`（终态自动清理；结果未知时保留副本供重试）。
+- 图标源文件：`art/icon.svg`、`art/tray.svg` 与 Windows 多尺寸 `art/app.ico`；运行时图标在 `resources/`。
 - 源文件不会被移动或删除；上传目标为服务端已登记项目中的新路径。
 - 应用通过服务端 `/fs/projects`、`/llm/models` 与 `POST /tasks` 创建处理任务；不会自动重试创建任务，网络中断时需到任务面板核对是否已创建。
 
