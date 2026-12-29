@@ -190,6 +190,16 @@ func card() ui.Element {
 	)
 }
 
+// button 与 primaryButton 统一按钮内边距：基线字体墨迹略偏下，视觉上移 1 DIP 并在主按钮补 1 DIP 边框，
+// 让主/次按钮同高且文字上下居中。
+func button(label string) ui.Element {
+	return ui.Button(label).Style(s.Padding(5, 14, 7, 14))
+}
+
+func primaryButton(label string) ui.Element {
+	return ui.PrimaryButton(label).Style(s.Padding(5, 14, 7, 14), s.BorderWidth(1), s.BorderColor(s.Palette.Accent))
+}
+
 func muted(text string) ui.Element {
 	return ui.Text(text).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 }
@@ -203,7 +213,7 @@ func (a *App) rulesPage() {
 				pageTitle("监听规则")
 				ui.Text(a.status).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 				ui.Spacer()
-				ui.Button("新建规则").OnClick(a.newRuleDraft)
+				button("新建规则").OnClick(a.newRuleDraft)
 			})
 			ui.Text("文件进入监听目录并稳定后，校验文件类型、计算内容摘要，再上传到指定项目。上传成功后保留源文件。").Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			ui.Row().Style(s.Width(s.Fill), s.Gap(16), s.Align(s.Start)).Children(func() {
@@ -264,7 +274,7 @@ func (a *App) ruleEditor() {
 			a.field("监听文件夹", func() {
 				ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 					ui.TextInput(a.editDir).Placeholder("例如 D:\\开户材料\\收件箱").Style(s.Grow(1))
-					ui.Button("选择…").OnClick(a.pickFolder)
+					button("选择…").OnClick(a.pickFolder)
 				})
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Gap(12), s.Align(s.Start)).Children(func() {
@@ -287,7 +297,7 @@ func (a *App) ruleEditor() {
 				a.field("目标项目", func() {
 					ui.Row().Style(s.Gap(8), s.Width(s.Fill)).Children(func() {
 						ui.TextInput(a.editWorkspace).Placeholder("项目名称").Style(s.Grow(1))
-						ui.Button("读取项目列表").OnClick(func() { go a.fetchProjects() })
+						button("读取项目列表").OnClick(func() { go a.fetchProjects() })
 					})
 				})
 				a.field("目标子目录（可留空）", func() {
@@ -308,9 +318,9 @@ func (a *App) ruleEditor() {
 				ui.Text(a.status).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 			})
 			ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.PrimaryButton("保存规则").OnClick(a.saveRule)
+				primaryButton("保存规则").OnClick(a.saveRule)
 				ui.Show(func() bool { return a.selected.Get() != ruleNewID }, func() {
-					ui.Button("删除规则").OnClick(func() { a.showDelete.Set(true) })
+					button("删除规则").OnClick(func() { a.showDelete.Set(true) })
 				})
 			})
 		})
@@ -320,8 +330,8 @@ func (a *App) ruleEditor() {
 			ui.Text("删除规则").Style(s.FontSize(16), s.FontWeight(s.Semibold))
 			muted("删除后不再监听该文件夹；已经上传的目标文件和上传历史保持不变。")
 			ui.Row().Style(s.Gap(8), s.Justify(s.End), s.Width(s.Fill)).Children(func() {
-				ui.Button("取消").OnClick(func() { a.showDelete.Set(false) })
-				ui.PrimaryButton("确认删除").OnClick(func() {
+				button("取消").OnClick(func() { a.showDelete.Set(false) })
+				primaryButton("确认删除").OnClick(func() {
 					a.showDelete.Set(false)
 					a.deleteSelectedRule()
 				})
@@ -522,10 +532,10 @@ func (a *App) accountPage() {
 					ui.TextInput(a.baseURL).Placeholder("https://你的服务地址/").Style(s.Width(s.Fill))
 				})
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.PrimaryButton("保存地址").OnClick(a.saveAccount)
-					ui.Button("授权登录").Disabled(a.authBusy).OnClick(func() { go a.doLogin() })
-					ui.Button("校验身份").OnClick(func() { go a.checkLogin() })
-					ui.Button("退出登录").OnClick(func() { go a.logout() })
+					primaryButton("保存地址").OnClick(a.saveAccount)
+					button("授权登录").Disabled(a.authBusy).OnClick(func() { go a.doLogin() })
+					button("校验身份").OnClick(func() { go a.checkLogin() })
+					button("退出登录").OnClick(func() { go a.logout() })
 				})
 				ui.Text(func() string {
 					if subj := a.authSubject.Get(); subj != "" {
@@ -615,7 +625,7 @@ func (a *App) historyPage() {
 				pageTitle("上传历史")
 				ui.Text(func() string { return a.historySummary() }).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 				ui.Spacer()
-				ui.Button("打开日志目录").OnClick(a.openLogs)
+				button("打开日志目录").OnClick(a.openLogs)
 			})
 			muted("上传历史永久保留，不会自动清理。")
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -636,7 +646,7 @@ func (a *App) historyPage() {
 				ui.Row().Style(s.Width(s.Fill), s.Gap(8), s.Align(s.Center)).Children(func() {
 					for _, g := range []struct{ v, label string }{{"all", "全部"}, {"ok", "只看成功"}, {"fail", "只看失败"}} {
 						g := g
-						ui.Button(g.label).Style(s.Dynamic(func() s.Attr {
+						button(g.label).Style(s.Dynamic(func() s.Attr {
 							if a.histGroup.Get() == g.v {
 								return s.Of(s.Background(s.Palette.SurfacePressed), s.BorderColor(s.Palette.BorderStrong))
 							}
@@ -689,9 +699,9 @@ func (a *App) historyRow(r ledger.Record, active bool) {
 			ui.Text(line).Style(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
 		})
 		ui.Text(stateLabel(r.State)).Style(s.FontSize(12), s.TextColor(stateColor(r.State)), s.NoShrink(true))
-		ui.Button("详情").OnClick(func() { a.histSelected.Set(r.ID) })
+		button("详情").OnClick(func() { a.histSelected.Set(r.ID) })
 		if active && r.State == ledger.Unknown {
-			ui.Button("重试").OnClick(func() { go a.retryRecord(r.ID) })
+			button("重试").OnClick(func() { go a.retryRecord(r.ID) })
 		}
 	})
 }
@@ -717,7 +727,7 @@ func (a *App) historyDetail(rec ledger.Record) {
 			ui.Text("记录详情").Style(s.FontSize(15), s.FontWeight(s.Semibold))
 			ui.Text(stateLabel(rec.State)).Style(s.FontSize(12), s.TextColor(stateColor(rec.State)))
 			ui.Spacer()
-			ui.Button("关闭").OnClick(func() { a.histSelected.Set("") })
+			button("关闭").OnClick(func() { a.histSelected.Set("") })
 		})
 		a.kv("源文件", rec.SourcePath)
 		if rec.Workspace != "" {
@@ -744,10 +754,10 @@ func (a *App) historyDetail(rec ledger.Record) {
 		}
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Show(func() bool { return rec.TargetPath != "" }, func() {
-				ui.Button("复制目标路径").OnClick(func() { ui.Current().Clipboard().SetText(rec.TargetPath) })
+				button("复制目标路径").OnClick(func() { ui.Current().Clipboard().SetText(rec.TargetPath) })
 			})
 			ui.Show(func() bool { return rec.State != ledger.Uploaded && rec.State != ledger.Exists }, func() {
-				ui.Button("重试处理").OnClick(func() { go a.retryRecord(rec.ID) })
+				button("重试处理").OnClick(func() { go a.retryRecord(rec.ID) })
 			})
 		})
 	})
@@ -787,7 +797,7 @@ func (a *App) aboutPage() {
 					ui.Text(func() string { return "发现新版本：" + a.availableVersion.Get() }).Style(s.FontSize(13), s.TextColor(s.Palette.Accent))
 				})
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-					ui.PrimaryButton("检查更新").OnClick(a.checkUpdates)
+					primaryButton("检查更新").OnClick(a.checkUpdates)
 					muted("更新包使用签名清单校验；整包替换失败会自动回滚到上一版本。")
 				})
 			})

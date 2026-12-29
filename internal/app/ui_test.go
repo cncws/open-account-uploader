@@ -2,6 +2,8 @@ package app
 
 import (
 	"errors"
+	"image"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -228,6 +230,70 @@ func TestUIHistoryPagePermanent(t *testing.T) {
 	if !hasText(tt, "记录详情") || !hasText(tt, "关闭") {
 		t.Fatal("detail not opened")
 	}
+}
+
+func TestButtonsAlignedAndTextCentered(t *testing.T) {
+	a := newTestApp(t)
+	a.page.Set("account")
+	tt := ui.NewTester(a.settingsView, 1000, 720)
+	defer tt.Close()
+	primary, ok1 := tt.Find("保存地址")
+	secondary, ok2 := tt.Find("授权登录")
+	if !ok1 || !ok2 {
+		t.Fatal("buttons not found")
+	}
+	if math.Abs(float64(primary.H-secondary.H)) > 0.1 {
+		t.Fatalf("button heights differ: %v vs %v", primary.H, secondary.H)
+	}
+	if math.Abs(float64((primary.Y+primary.H/2)-(secondary.Y+secondary.H/2))) > 0.1 {
+		t.Fatalf("button centers differ: %+v vs %+v", primary, secondary)
+	}
+	img := tt.Image()
+	for _, b := range []struct {
+		name string
+		r    ui.Rect
+	}{{"保存地址", primary}, {"授权登录", secondary}} {
+		top, bottom := inkGaps(img, b.r)
+		if top < 0 || absInt(top-bottom) > 1 {
+			t.Fatalf("%s text not vertically centered: top=%d bottom=%d", b.name, top, bottom)
+		}
+	}
+}
+
+func inkGaps(img *image.RGBA, r ui.Rect) (int, int) {
+	x0, y0 := int(r.X+0.5), int(r.Y+0.5)
+	w, h := int(r.W+0.5), int(r.H+0.5)
+	lum := func(x, y int) int {
+		cr, cg, cb, _ := img.At(x, y).RGBA()
+		return int(cr+cg+cb) / 257
+	}
+	bg := lum(x0+w/2, y0+4)
+	minRow, maxRow := -1, -1
+	for y := y0 + 3; y < y0+h-3; y++ {
+		for x := x0 + 8; x < x0+w-8; x++ {
+			d := lum(x, y) - bg
+			if d < 0 {
+				d = -d
+			}
+			if d > 80 {
+				if minRow < 0 {
+					minRow = y
+				}
+				maxRow = y
+			}
+		}
+	}
+	if minRow < 0 {
+		return -1, -1
+	}
+	return minRow - y0, y0 + h - 1 - maxRow
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func TestAccountLabelFallsBackToSubject(t *testing.T) {
